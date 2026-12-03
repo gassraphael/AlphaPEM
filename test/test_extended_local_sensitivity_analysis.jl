@@ -655,6 +655,33 @@ end
     @test ELSA.select_parameters_by_sensitivity(summary, params3, [:b, :c]).selected == [:b]
     @test_throws ArgumentError ELSA.select_parameters_by_sensitivity(summary, params3, [:z])
 
+    # Orthogonal selection. Row 1 is strong, row 2 is almost the same effect, row 3 is weaker but
+    # independent: by magnitude the order is 1, 2, 3; by independent influence it is 1, 3, 2.
+    orth_names = [:a, :b, :c]
+    S_orth = [4.0 0.0 0.0 0.0
+              3.99 0.1 0.0 0.0
+              0.0 0.0 1.5 0.0]
+    orth = ELSA.rank_parameters_orthogonally(S_orth, orth_names; lambda_threshold = 0.5)
+    @test orth.ranking == [:a, :c, :b]
+    @test length(orth.min_eigenvalues) == 3 && issorted(orth.min_eigenvalues; rev = true)
+    @test orth.min_eigenvalues[1] ≈ 16.0
+    @test orth.selected == [:a, :c] && orth.below_threshold == [:b]
+    @test ELSA.rank_parameters_orthogonally(S_orth, orth_names; lambda_threshold = 1e-9).selected ==
+          [:a, :c, :b]
+    @test isempty(ELSA.rank_parameters_orthogonally(S_orth, orth_names; lambda_threshold = 1e6).selected)
+    @test_throws ArgumentError ELSA.rank_parameters_orthogonally(S_orth, [:a, :b])
+    @test_throws ArgumentError ELSA.rank_parameters_orthogonally(S_orth, orth_names; lambda_threshold = 0.0)
+    @test_throws ArgumentError ELSA.rank_parameters_orthogonally(
+        [1.0 NaN; 0.0 1.0; 1.0 1.0], orth_names)
+
+    # The minimum eigenvalue of a prefix is the one of S_I S_Iᵀ for the ranked rows.
+    prefix = S_orth[[1, 3], :]
+    @test orth.min_eigenvalues[2] ≈ ELSA.eigmin(ELSA.Symmetric(prefix * prefix'))
+
+    # The magnitude threshold keeps both near-duplicates, the orthogonal ranking pushes one down.
+    magnitude = vec(sqrt.(sum(abs2, S_orth; dims = 2)))
+    @test sortperm(magnitude; rev = true) == [1, 2, 3] && orth.ranking[2] == :c
+
     # The collinearity figure shows only the lower triangle and highlights above-threshold pairs.
     collinearity_plot = ELSA.create_collinearity_plot(params3)
     ELSA.finish_collinearity_plot!(collinearity_plot, summary.median_collinearity,
@@ -700,6 +727,31 @@ end
     @test reloaded.statuses == result.statuses && reloaded.theta == result.theta
     @test [c.id for c in reloaded.candidates] == [c.id for c in result.candidates]
     @test [p.name for p in reloaded.params] == [:p1, :p2]
+    # The median matrix aligns measurements by operating case and current density, and ignores
+    # unfinished blocks and non-finite entries.
+    S_median = ELSA.median_sensitivity_matrix(reloaded)
+    @test size(S_median) == (length(params), length(cases) * length(grid))
+    @test all(isfinite, S_median)
+    block_values(i, c, k) = reloaded.sensitivities[k, c][i, 1]
+    @test S_median[2, 1] ≈ ELSA.median([block_values(2, 1, 1), block_values(2, 1, 2)])
+    partial = ELSA.ExtendedLocalSimulationResult(
+        reloaded.config, reloaded.params, reloaded.screening_records, reloaded.candidates,
+        reloaded.theta, reloaded.operating_cases, copy(reloaded.sensitivities),
+        reloaded.validity_masks, reloaded.statuses, reloaded.unit_times,
+        reloaded.run_status_counts, reloaded.run_errors, reloaded.execution_time)
+    partial.sensitivities[1, 1] = nothing
+    @test ELSA.median_sensitivity_matrix(partial)[2, 1] ≈ block_values(2, 1, 2)
+    wrong_shape = copy(reloaded.sensitivities)
+    wrong_shape[1, 1] = zeros(length(params) + 1, length(grid))
+    @test_throws ArgumentError ELSA.median_sensitivity_matrix(ELSA.ExtendedLocalSimulationResult(
+        reloaded.config, reloaded.params, reloaded.screening_records, reloaded.candidates,
+        reloaded.theta, reloaded.operating_cases, wrong_shape, reloaded.validity_masks,
+        reloaded.statuses, reloaded.unit_times, reloaded.run_status_counts, reloaded.run_errors,
+        reloaded.execution_time))
+    orth_result = ELSA.select_parameters_orthogonally(reloaded, [:p1, :p2]; lambda_threshold = 1e-9)
+    @test sort(orth_result.ranking) == [:p1, :p2] && orth_result.n_measurements == length(cases) * length(grid)
+    @test_throws ArgumentError ELSA.select_parameters_orthogonally(reloaded, [:p1, :unknown])
+    @test_throws ArgumentError ELSA.select_parameters_orthogonally(reloaded, Symbol[])
     analysis_dir = mktempdir()
     analysis = ELSA.analyze_extended_local_sensitivity(
         reloaded; output_dir = analysis_dir, figures = false)
@@ -712,8 +764,16 @@ end
     @test sort(yaml_summary["selection"]["analysed"]) == ["p1", "p2"]
     @test length(yaml_summary["metadata"]["config_sha256"]) == 64
     @test analysis.summary.parameter == [:p1, :p2] && analysis.plots === nothing
-    @test sort(vcat(analysis.selection.selected, analysis.selection.below_threshold)) ==
+    @test sort(vcat(analysis.threshold_selection.selected, analysis.threshold_selection.below_threshold)) ==
           sort(analysis.collinearity_filter.retained)
+    @test sort(vcat(analysis.orthogonal_selection.selected, analysis.orthogonal_selection.below_threshold)) ==
+          sort(analysis.collinearity_filter.retained)
+    @test analysis.summary.selected_by_threshold isa Vector{Bool} &&
+          analysis.summary.selected_by_orthogonal isa Vector{Bool}
+    @test sort(collect(skipmissing(analysis.summary.orthogonal_rank))) ==
+          collect(1:length(analysis.collinearity_filter.retained))
+    @test yaml_summary["thresholds"]["lambda_threshold"] == result.config.lambda_threshold
+    @test haskey(yaml_summary["selection"], "orthogonal") && haskey(yaml_summary["selection"], "threshold")
     figure_dir = mktempdir()
     with_figures = ELSA.analyze_extended_local_sensitivity(
         reloaded; output_dir = figure_dir, interactive_figures = false)

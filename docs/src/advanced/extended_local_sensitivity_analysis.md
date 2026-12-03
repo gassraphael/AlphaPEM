@@ -28,22 +28,35 @@ and the measurements, and do not by themselves establish the physical importance
 3. **Build the operating-condition set:** create the factorial library of operating cases.
 4. **Prepare live figures:** create the convergence, voltage-sensitivity and collinearity figures for updates during the run.
 5. **Compute local sensitivities:** evaluate every accepted candidate across all operating cases, saving checkpoints as work units finish.
-6. **Summarize and select parameters:** assess collinearity, apply the parameter-selection thresholds, and export the figures and summary tables.
+6. **Summarize and select parameters:** assess collinearity, apply the collinearity filter and both selection methods, and export the figures and summary tables.
 
 ### Parameter selection
 
-The selection is made in two stages among the analysed parameters:
+The parameters to identify are selected in two steps. A **collinearity filter** is applied first: when
+the median collinearity of a pair of parameters exceeds `psi_th`, the less sensitive of the two is
+removed. Two selection methods are then **both** carried out on the remaining parameters, so that their
+results can be compared.
 
-1. **Collinearity filter** (`psi_th`): when the median collinearity of a pair of parameters exceeds
-   `psi_th`, the less sensitive of the two is removed.
-2. **Sensitivity threshold** (`sensitivity_threshold`): among the remaining parameters, those whose
-   median sensitivity magnitude reaches the threshold are selected.
+**Threshold selection** (`sensitivity_threshold`). A parameter is selected if its median sensitivity
+magnitude reaches the threshold. Each parameter is judged on its own: two parameters with the same strong
+effect are both kept, and redundancy among three or more parameters that no single pair reveals is not
+detected. The number of selected parameters follows from the threshold.
+
+**Orthogonal selection** (`lambda_threshold`). Parameters are ranked one by one by successive
+orthogonalisation: the parameter with the strongest effect on the voltage comes first, then the one whose
+effect is strongest *once what the first already explains is removed*, and so on. A parameter that mimics
+an already ranked one therefore drops down the ranking, even if its own sensitivity is large. The ranking
+is computed with a QR factorisation with column pivoting of the median sensitivity matrix (median over all
+accepted candidates). For each prefix of the ranking, the smallest eigenvalue of `S_I S_Iᵀ` measures how
+well the least identifiable combination of these parameters is determined by the data; the selected subset
+is the longest prefix whose smallest eigenvalue stays above `lambda_threshold`. Since these eigenvalues grow
+with the number of measurements, `lambda_threshold` has to be chosen accordingly.
 
 !!! note
-    The threshold selection is a deliberate simplification. It is **not** the method of Goshtasbi et al.,
-    who choose the subset size from singular values and maximise a D-optimality criterion with a genetic
-    search. The threshold selection judges each parameter on its own and cannot reveal redundancy among
-    three or more parameters that no single pair shows.
+    Neither method is the subset selection of the second paper of Goshtasbi et al. (singular-value rank
+    and D-optimality with a genetic search), which is not implemented. The threshold selection is the
+    "sensitivity magnitude" ranking and the orthogonal selection the "orthogonal method" of the first paper
+    of Goshtasbi et al., following the implementation of Affonso Nóbrega in *marapendi*.
 
 ## Running the Analysis
 
@@ -58,13 +71,15 @@ using AlphaPEM.Parametrisation.ExtendedLocalSensitivityAnalysis
 
 cfg = ExtendedLocalSensitivityConfig(
     n_candidates          = 2^9,
-    sensitivity_threshold = 0.1,   # minimum median sensitivity to select a parameter
+    sensitivity_threshold = 0.1,   # threshold selection: minimum median sensitivity
     collinearity_threshold = 0.707, # pairs highlighted in the collinearity figure
     psi_th                = 0.9,   # median collinearity above which a parameter is removed
+    lambda_threshold      = 1.0,   # orthogonal selection: smallest Hessian eigenvalue required
 )
 
 outcome = run_extended_local_sensitivity_analysis(cfg)
-outcome.analysis.selection.selected   # selected parameters
+outcome.analysis.threshold_selection.selected    # threshold selection
+outcome.analysis.orthogonal_selection.selected   # orthogonal selection
 ```
 
 ## Long runs: checkpoint and result archive
@@ -88,7 +103,7 @@ cfg = ExtendedLocalSensitivityConfig(psi_th = 0.8, sensitivity_threshold = 0.05,
 outcome = reanalyze_extended_local_sensitivity(cfg)
 ```
 
-Only the analysis settings (`sensitivity_threshold`, `collinearity_threshold`, `psi_th`, `output_dir`) may
+Only the analysis settings (`sensitivity_threshold`, `collinearity_threshold`, `psi_th`, `lambda_threshold`, `output_dir`) may
 differ from the original run. In the example script, set `LOAD_SAVED_RESULT = true`.
 
 ## Outputs
@@ -97,8 +112,8 @@ differ from the original run. In the example script, set `LOAD_SAVED_RESULT = tr
 |---|---|
 | `convergence.pdf`, `voltage_sensitivity.pdf`, `collinearity.pdf` | Figures, overwritten at every update. |
 | `collinear_pairs.csv` | Collinear pairs whose two parameters are above `sensitivity_threshold`. |
-| `sensitivity_summary.csv` | One row per parameter: median sensitivity, removal by the collinearity filter, final selection. |
-| `extended_local_sensitivity_summary.yaml` | Julia/AlphaPEM versions, seed, configuration hash, design sizes, simulation outcomes, thresholds, and the parameter selection (removed as collinear, below threshold, selected). |
+| `sensitivity_summary.csv` | One row per parameter: median sensitivity, removal by the collinearity filter, selection by the threshold method, orthogonal rank, smallest eigenvalue of the subset up to this rank, and selection by the orthogonal method. |
+| `extended_local_sensitivity_summary.yaml` | Julia/AlphaPEM versions, seed, configuration hash, design sizes, simulation outcomes, thresholds, and the parameter selections (removed as collinear, threshold method, orthogonal method, and their comparison). |
 | `extended_local_sensitivity_result.jld2` | Archive of the complete result. |
 | `extended_local_sensitivity_checkpoint.jld2` | Resume state, present only while a run is unfinished. |
 
@@ -120,3 +135,7 @@ submit again.
 - A. Goshtasbi et al., "Effective parameterization of pem fuel cell models—part ii: Robust parameter
   subset selection, robust optimal experimental design, and multi-step parameter identification
   algorithm," *J. Electrochem. Soc.*, vol. 167, p. 044505, 2020.
+- P. H. Affonso Nóbrega, *marapendi* (PERSEE – Mines Paris – PSL University), MIT licence,
+  <https://github.com/affonsop/marapendi>.
+- P. H. Affonso Nóbrega, A. Jacob, and C. Beauger, "A new 0D physics-based model for proton-exchange
+  membrane fuel cell performance simulation," *J. Electrochem. Soc.*, vol. 173, p. 114503, 2026.

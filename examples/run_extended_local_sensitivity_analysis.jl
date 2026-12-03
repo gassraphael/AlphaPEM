@@ -70,9 +70,10 @@ cfg = ExtendedLocalSensitivityConfig(
     pressure_gap = 0.2e5,                                        # Exact pressure difference: Pa_des - Pc_des (Pa).
     operating_bounds_overrides = OPERATING_BOUNDS_OVERRIDES,     # Optional partial bound overrides; empty keeps framework defaults.
     base_operating_conditions = nothing,                         # Use selected fuel-cell nominal conditions as the base; swept fields vary, others stay nominal.
-    sensitivity_threshold = 0.1,                                 # FIGURES AND SUBSET SELECTION: minimum median voltage-sensitivity magnitude for a parameter to count as non-negligible; a collinear pair needs both parameters above it, and a retained parameter must reach it to be selected.
+    sensitivity_threshold = 0.1,                                 # FIGURES AND THRESHOLD SELECTION: minimum median voltage-sensitivity magnitude for a parameter to count as non-negligible; a collinear pair needs both parameters above it, and the threshold selection keeps a retained parameter only if it reaches it. Each parameter is judged on its own.
     collinearity_threshold = 0.707,                              # FIGURES: collinearity index above which a pair is highlighted (angle below 45°).
-    psi_th = 0.9,                                                # SUBSET SELECTION: median collinearity above which the less sensitive parameter of a pair is removed from the candidates.
+    psi_th = 0.9,                                                # SUBSET SELECTION (both methods): median collinearity above which the less sensitive parameter of a pair is removed from the candidates.
+    lambda_threshold = 1.0,                                      # ORTHOGONAL SELECTION: smallest Hessian eigenvalue required of the selected subset. Parameters are ranked by independent influence; the longest ranking prefix above this value is kept. It grows with the number of measurements.
     parallel = PARALLEL,                                         # Run independent simulations concurrently when several Julia threads exist.
     resume = RESUME,                                             # Continue from the checkpoint of an interrupted run.
     checkpoint_frequency = 10,                                   # Save the checkpoint every this many finished work units (0 disables it).
@@ -119,8 +120,18 @@ for row in eachrow(analysis.collinearity_filter.removed)
     println("    $(rpad(row.removed, 16)) collinear with $(rpad(row.kept, 16)) (psi = $(round(row.psi_median; digits = 2)))")
 end
 println()
-println("  Selected parameters (median sensitivity >= $(cfg.sensitivity_threshold)): $(length(analysis.selection.selected))")
-println("    ", join(string.(analysis.selection.selected), ", "))
+# Both selections are carried out on the parameters left by the collinearity filter.
+threshold_selected = analysis.threshold_selection.selected
+orthogonal_selected = analysis.orthogonal_selection.selected
+println("  Threshold selection (median sensitivity >= $(cfg.sensitivity_threshold)): $(length(threshold_selected)) parameters")
+println("    ", join(string.(threshold_selected), ", "))
+println()
+println("  Orthogonal selection (smallest Hessian eigenvalue >= $(cfg.lambda_threshold)): $(length(orthogonal_selected)) parameters")
+println("    ", join(string.(orthogonal_selected), ", "))
+println()
+println("  Selected by both methods      : ", join(string.(intersect(threshold_selected, orthogonal_selected)), ", "))
+println("  Selected by threshold only    : ", join(string.(setdiff(threshold_selected, orthogonal_selected)), ", "))
+println("  Selected by orthogonal only   : ", join(string.(setdiff(orthogonal_selected, threshold_selected)), ", "))
 println("="^72)
 
 # In scripts, keep the browser page alive after all figures are complete.

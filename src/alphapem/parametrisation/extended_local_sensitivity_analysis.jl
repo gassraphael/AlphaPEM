@@ -7,7 +7,10 @@ Extended local sensitivity and parameter identifiability analysis of AlphaPEM.
 
 Local sensitivities (normalised finite differences) are evaluated at many points
 sampled globally in the parameter space with a Sobol sequence, then analysed through
-their magnitude and collinearity.
+their magnitude and collinearity. Two methods then select the parameters to identify, both applied to
+the parameters left by a collinearity filter so that their results can be compared: a threshold on
+the sensitivity magnitude, and the orthogonal method of Goshtasbi et al., which ranks parameters by
+independent influence.
 
 The analysis is a **practical** (data-driven), sensitivity-based identifiability analysis, as
 opposed to a *structural* one: a parameter is deemed identifiable if it (1) has an observable
@@ -26,6 +29,12 @@ blocks and their validity masks.
   pem fuel cell models—part i: Sensitivity analysis and parameter identifiability,"
   Journal of The Electrochemical Society, vol. 167, p. 044504, Mar. 2020.
   https://doi.org/10.1149/1945-7111/ab7091.
+- P. H. Affonso Nóbrega, *marapendi* (PERSEE – Mines Paris – PSL University), MIT licence,
+  <https://github.com/affonsop/marapendi>. The median sensitivity matrix and the orthogonal ranking
+  follow `src/marapendi/estimation/base_calibration.py`.
+- P. H. Affonso Nóbrega, A. Jacob, and C. Beauger, "A new 0D physics-based model for proton-exchange
+  membrane fuel cell performance simulation," Journal of The Electrochemical Society, vol. 173,
+  p. 114503, 2026.
 """
 module ExtendedLocalSensitivityAnalysis
 
@@ -33,14 +42,14 @@ using CSV
 using DataFrames
 using Dates
 using JLD2
-using LinearAlgebra: BLAS
+using LinearAlgebra: BLAS, ColumnNorm, Symmetric, eigmin, qr
 using Logging
 using ProgressMeter: Progress, finish!, next!
 using Random
 using QuasiMonteCarlo
 using SHA
 using YAML
-using Statistics: mean, median, std
+using Statistics: mean, median, median!, std
 
 using AlphaPEM.Config: NumericalParams, PARAMETER_BOUNDS, PARAMETER_METADATA, PhysicalParams,
                        SimulationConfig, PolarizationCalibrationParams, AscendingPolarizationParams,
@@ -138,6 +147,10 @@ export ExtendedLocalSensitivityConfig,
        CollinearityFilterResult,
        filter_collinear_parameters,
        select_parameters_by_sensitivity,
+       OrthogonalSelection,
+       median_sensitivity_matrix,
+       rank_parameters_orthogonally,
+       select_parameters_orthogonally,
        extended_local_result_path,
        save_extended_local_sensitivity_result,
        load_extended_local_sensitivity_result,
@@ -259,11 +272,12 @@ Analyse the sensitivities of a finished run: collinearity, parameter selection, 
 
 This stage needs no simulation. It can therefore be repeated on a result reloaded with
 load_extended_local_sensitivity_result, for instance after changing the thresholds
-`sensitivity_threshold`, `collinearity_threshold` or `psi_th` of the configuration.
+`sensitivity_threshold`, `collinearity_threshold`, `psi_th` or `lambda_threshold` of the configuration.
 
 Its outputs, written in `output_dir`, are the figures (`convergence.pdf`, `voltage_sensitivity.pdf`,
 `collinearity.pdf`), `collinear_pairs.csv` (strongly collinear pairs) and `sensitivity_summary.csv`
-(one row per parameter: median sensitivity, collinearity removal and final selection) and
+(one row per parameter: median sensitivity, collinearity removal, and the outcome of the threshold and
+orthogonal selections) and
 `extended_local_sensitivity_summary.yaml` (versions, seed, hash, design sizes, outcomes, selection).
 
 Parameters
@@ -283,8 +297,8 @@ interactive_figures : Bool, optional
 Returns
 -------
 NamedTuple
-    `collinearity`, `pairs`, `collinearity_filter`, `selection`, `summary`, `summary_yaml` (path of
-    the YAML summary) and `plots`.
+    `collinearity`, `pairs`, `collinearity_filter`, `threshold_selection`, `orthogonal_selection`,
+    `summary`, `summary_yaml` (path of the YAML summary) and `plots`.
 """
 function analyze_extended_local_sensitivity(
     result::ExtendedLocalSimulationResult;
@@ -312,20 +326,26 @@ function analyze_extended_local_sensitivity(
         sensitivity_threshold = cfg.sensitivity_threshold)
     plots === nothing || finish_sensitivity_plots!(plots, result, collinearity)
 
-    # 3. Parameter-subset selection: collinearity filter, then sensitivity threshold
+    # 3. Parameter-subset selection: collinearity filter, then the two selection methods
     collinearity_filter = filter_collinear_parameters(collinearity, params; psi_th = cfg.psi_th)
-    selection = select_parameters_by_sensitivity(
+    threshold_selection = select_parameters_by_sensitivity(
         collinearity, params, collinearity_filter.retained;
         sensitivity_threshold = cfg.sensitivity_threshold)
+    orthogonal_selection = select_parameters_orthogonally(
+        result, collinearity_filter.retained; lambda_threshold = cfg.lambda_threshold)
 
     # 4. Tables
-    summary = sensitivity_summary_table(collinearity, params, collinearity_filter, selection)
+    summary = sensitivity_summary_table(
+        collinearity, params, collinearity_filter, threshold_selection, orthogonal_selection)
     export_sensitivity_tables(output_dir, pairs, summary)
     summary_yaml = write_extended_local_summary_yaml(
-        output_dir, result, (collinearity_filter = collinearity_filter, selection = selection))
+        output_dir, result, (collinearity_filter = collinearity_filter,
+                             threshold_selection = threshold_selection,
+                             orthogonal_selection = orthogonal_selection))
 
     return (collinearity = collinearity, pairs = pairs, collinearity_filter = collinearity_filter,
-            selection = selection, summary = summary, summary_yaml = summary_yaml, plots = plots)
+            threshold_selection = threshold_selection, orthogonal_selection = orthogonal_selection,
+            summary = summary, summary_yaml = summary_yaml, plots = plots)
 end
 
 """
@@ -336,7 +356,7 @@ Repeat the analysis stage on an archived result, without simulating again.
 
 The simulations come from the archive written by a previous
 run_extended_local_sensitivity_analysis; the settings of the analysis stage (thresholds
-`sensitivity_threshold`, `collinearity_threshold`, `psi_th`, `output_dir`) come from `cfg`, so they can
+`sensitivity_threshold`, `collinearity_threshold`, `psi_th`, `lambda_threshold`, `output_dir`) come from `cfg`, so they can
 be changed freely.
 
 Parameters

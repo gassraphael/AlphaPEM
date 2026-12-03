@@ -394,7 +394,7 @@ function _local_simulation_config_hash(
 )::String
     # Runtime/output controls do not change the mathematical result and are excluded by design.
     excluded_fields = Set((:output_dir, :parallel, :top_k, :resume, :checkpoint_frequency,
-                           :psi_th, :save_result))
+                           :psi_th, :lambda_threshold, :save_result))
     parts = String[]
     # Serialize every remaining configuration field so changing a simulation setting invalidates
     # an old checkpoint instead of silently reusing results from a different run.

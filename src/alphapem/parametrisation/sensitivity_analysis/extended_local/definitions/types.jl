@@ -157,8 +157,18 @@ Configuration of the extended local sensitivity and identifiability analysis.
    Default `0.1`.
 
 # Parameter-subset selection
+The collinearity filter is applied first; the two selections below are then both carried out on the
+remaining parameters, so that their results can be compared.
 - `psi_th::Float64`: Collinearity-filter threshold: when the median collinearity of a pair exceeds
   it, the parameter with the smaller median sensitivity is removed. Default `0.9` (Goshtasbi et al.).
+- `sensitivity_threshold` (above) also drives the *threshold selection*: a remaining parameter is
+  selected if its median sensitivity magnitude reaches it. Each parameter is judged on its own.
+- `lambda_threshold::Float64`: Threshold of the *orthogonal selection*. The parameters are ranked by
+  independent influence (successive orthogonalisation of their sensitivity vectors) and the longest
+  ranking prefix whose smallest Hessian eigenvalue `λ_min(S_I S_Iᵀ)` reaches this value is selected.
+  It accounts for redundancy among parameters, unlike the threshold selection. Default `1.0`
+  (Goshtasbi et al.); its meaning depends on the number of measurements, since the eigenvalues grow
+  with it.
 
 # Sampling and screening
 - `n_candidates::Int`: Requested number of Sobol candidates. If it is not a power of 2, the design
@@ -171,10 +181,6 @@ Configuration of the extended local sensitivity and identifiability analysis.
 - `screening_norm::Symbol`: `:linf` or `:rmse`. Default `:linf`.
 - `screening_threshold_V::Float64`: Maximum voltage error (V) for a candidate to be accepted. Default `0.3`.
 - `seed::Int`: Random seed for reproducibility. Default `42`.
-
-# Identifiability (equations 14-15 of the reference below)
-- `identifiability_matrix::Symbol`: `:single_point`, `:median` or `:all_points`. Default `:single_point`.
-- `lambda_threshold::Float64`: Minimum Hessian eigenvalue for an identifiable subset. Default `1.0`.
 
 # Execution
 - `parallel::Bool`: Use multi-threading. Default `true`.
@@ -225,6 +231,7 @@ Base.@kwdef struct ExtendedLocalSensitivityConfig
     sensitivity_threshold::Float64         = 0.1           # Minimum median sensitivity magnitude for an influential parameter.
     # Parameter-subset selection
     psi_th::Float64                        = 0.9           # Pairs with median collinearity above it lose their less sensitive parameter.
+    lambda_threshold::Float64              = 1.0           # Orthogonal selection: smallest Hessian eigenvalue required of the selected subset.
     # Sampling and screening
     n_candidates::Int                      = 2^9           # Sobol candidates generated before experimental screening.
     screening_datasets::Vector{ScreeningDataset} = [ScreeningDataset(:ZSW_nominal, 2024, :full)] # Experimental curves every candidate must match.
@@ -232,9 +239,6 @@ Base.@kwdef struct ExtendedLocalSensitivityConfig
     screening_norm::Symbol                 = :linf         # Voltage-error metric used during screening (`:linf` or `:rmse`).
     screening_threshold_V::Float64         = 0.3           # Maximum allowed screening error (V).
     seed::Int                              = 42            # Seed for repeatable Sobol candidate generation.
-    # Identifiability
-    identifiability_matrix::Symbol         = :single_point # Sensitivity matrix assembly mode for identifiability.
-    lambda_threshold::Float64              = 1.0           # Minimum Hessian eigenvalue for an identifiable subset.
     # Execution
     parallel::Bool                         = true          # Run independent work units concurrently when multiple Julia threads exist.
     max_run_time_s::Float64                = 120.0         # Wall-clock limit for one simulation run (s).
@@ -337,6 +341,7 @@ function validate_config(cfg::ExtendedLocalSensitivityConfig)::ExtendedLocalSens
     _check(isfinite(cfg.sensitivity_threshold) && cfg.sensitivity_threshold >= 0.0,
            "sensitivity_threshold must be finite and non-negative")
     _check(0.0 < cfg.psi_th < 1.0, "psi_th must lie in (0, 1)")
+    _check(isfinite(cfg.lambda_threshold) && cfg.lambda_threshold > 0.0, "lambda_threshold must be positive")
 
     # Validate sampling and screening settings
     _check(cfg.n_candidates >= 1, "n_candidates must be positive")
@@ -348,10 +353,7 @@ function validate_config(cfg::ExtendedLocalSensitivityConfig)::ExtendedLocalSens
                "screening dataset $(d.fuel_cell_type): voltage_zone must be :full or :before_voltage_drop")
     end
 
-    # Validate identifiability and execution limits
-    _check(cfg.identifiability_matrix in (:single_point, :median, :all_points),
-           "identifiability_matrix must be :single_point, :median or :all_points")
-    _check(cfg.lambda_threshold > 0.0, "lambda_threshold must be positive")
+    # Validate execution limits
     _check(cfg.max_run_time_s > 0.0, "max_run_time_s must be positive")
     _check(cfg.checkpoint_frequency >= 0, "checkpoint_frequency must be non-negative")
     _check(cfg.top_k >= 1, "top_k must be positive")

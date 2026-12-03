@@ -112,9 +112,10 @@ end
 # ============================================================
 
 """
-    sensitivity_summary_table(collinearity, params, collinearity_filter, selection) -> DataFrame
+    sensitivity_summary_table(collinearity, params, collinearity_filter, threshold_selection,
+                              orthogonal_selection) -> DataFrame
 
-One-row-per-parameter summary of the analysis outcome.
+One-row-per-parameter summary of the analysis outcome, with both selections side by side.
 
 Parameters
 ----------
@@ -124,29 +125,40 @@ params : Vector{ParameterBound}
     Analysed parameters in summary order.
 collinearity_filter : CollinearityFilterResult
     Result of [`filter_collinear_parameters`](@ref).
-selection : NamedTuple
+threshold_selection : NamedTuple
     Result of [`select_parameters_by_sensitivity`](@ref).
+orthogonal_selection : OrthogonalSelection
+    Result of [`select_parameters_orthogonally`](@ref).
 
 Returns
 -------
 DataFrame
     Columns `parameter`, `median_sensitivity`, `removed_as_collinear` (with `collinear_with`, the
-    parameter kept instead, or `missing`) and `selected`.
+    parameter kept instead, or `missing`), `selected_by_threshold`, `orthogonal_rank` (`missing` for a
+    parameter removed as collinear), `min_eigenvalue` (smallest Hessian eigenvalue of the subset made
+    of the parameters up to this rank) and `selected_by_orthogonal`.
 """
 function sensitivity_summary_table(
     collinearity::CollinearitySummary,
     params::Vector{ParameterBound},
     collinearity_filter::CollinearityFilterResult,
-    selection,
+    threshold_selection,
+    orthogonal_selection::OrthogonalSelection,
 )::DataFrame
     names = Symbol[p.name for p in params]
     partner = Dict(zip(collinearity_filter.removed.removed, collinearity_filter.removed.kept))
+    rank_of = Dict(name => k for (k, name) in enumerate(orthogonal_selection.ranking))
     return DataFrame(
         parameter = names,
         median_sensitivity = collinearity.sensitivity_median,
         removed_as_collinear = [name in keys(partner) for name in names],
         collinear_with = Union{Symbol,Missing}[get(partner, name, missing) for name in names],
-        selected = [name in selection.selected for name in names])
+        selected_by_threshold = [name in threshold_selection.selected for name in names],
+        orthogonal_rank = Union{Int,Missing}[get(rank_of, name, missing) for name in names],
+        min_eigenvalue = Union{Float64,Missing}[
+            haskey(rank_of, name) ? orthogonal_selection.min_eigenvalues[rank_of[name]] : missing
+            for name in names],
+        selected_by_orthogonal = [name in orthogonal_selection.selected for name in names])
 end
 
 
@@ -192,7 +204,8 @@ Write `extended_local_sensitivity_summary.yaml`, a human-readable record of the 
 
 The file gathers what is needed to reproduce and interpret the analysis: software versions, seed and
 configuration hash, sizes of the design (candidates, parameters, operating cases), simulation
-outcomes, thresholds, and the parameter selection (fixed, removed as collinear, selected).
+outcomes, thresholds, and the parameter selections (removed as collinear, selected by the threshold
+method, selected by the orthogonal method, and their comparison).
 
 Parameters
 ----------
@@ -201,7 +214,8 @@ output_dir : AbstractString
 result : ExtendedLocalSimulationResult
     Finished sensitivity simulations.
 analysis : NamedTuple
-    Outcome of the analysis stage, with the fields `collinearity_filter` and `selection`.
+    Outcome of the analysis stage, with the fields `collinearity_filter`, `threshold_selection` and
+    `orthogonal_selection`.
 
 Returns
 -------
@@ -254,14 +268,27 @@ function write_extended_local_summary_yaml(
         "sensitivity_threshold" => cfg.sensitivity_threshold,
         "collinearity_threshold" => cfg.collinearity_threshold,
         "psi_th" => cfg.psi_th,
+        "lambda_threshold" => cfg.lambda_threshold,
     )
     removed = analysis.collinearity_filter.removed
     selection = Dict{String, Any}(
         "analysed" => [string(p.name) for p in result.params],
         "removed_as_collinear" => [Dict("parameter" => string(r.removed), "kept" => string(r.kept),
                                         "median_psi" => r.psi_median) for r in eachrow(removed)],
-        "below_sensitivity_threshold" => string.(analysis.selection.below_threshold),
-        "selected" => string.(analysis.selection.selected),
+        "threshold" => Dict{String, Any}(
+            "selected" => string.(analysis.threshold_selection.selected),
+            "below_threshold" => string.(analysis.threshold_selection.below_threshold)),
+        "orthogonal" => Dict{String, Any}(
+            "ranking" => string.(analysis.orthogonal_selection.ranking),
+            "min_eigenvalues" => analysis.orthogonal_selection.min_eigenvalues,
+            "selected" => string.(analysis.orthogonal_selection.selected),
+            "below_threshold" => string.(analysis.orthogonal_selection.below_threshold)),
+        "selected_by_both" => string.(intersect(analysis.threshold_selection.selected,
+                                                analysis.orthogonal_selection.selected)),
+        "selected_by_threshold_only" => string.(setdiff(analysis.threshold_selection.selected,
+                                                        analysis.orthogonal_selection.selected)),
+        "selected_by_orthogonal_only" => string.(setdiff(analysis.orthogonal_selection.selected,
+                                                         analysis.threshold_selection.selected)),
     )
 
     # 4. Write the file
