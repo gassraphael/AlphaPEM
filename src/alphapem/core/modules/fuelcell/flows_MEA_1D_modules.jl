@@ -867,7 +867,7 @@ function K0(element::Symbol,
 
     # Extraction of the parameters
     epsilon_p, alpha_p = pp.epsilon_p, pp.alpha_p
-    Dp_mpl, Dp_cl = pp.Dp_mpl, pp.Dp_cl
+    Dp_mpl, Dp_cl = pp.Dp_mpl, pp.Dp_cl # Blake-Kozeny equivalent grain diameters for the MPL and CL.
 
     if element == :gdl
         # According to the GDL porosity, the GDL compression effect is different.

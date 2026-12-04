@@ -12,7 +12,7 @@ const PARAMETER_LATEX = Dict{Symbol, String}(
     :Hagc => "H_{agc}", :Hcgc => "H_{cgc}", :Wagc => "W_{agc}", :Wcgc => "W_{cgc}", :Lgc => "L_{gc}",
     :rho_mem => "\\rho_{mem}", :M_eq => "M_{eq}", :tau_mpl => "\\tau_{mpl}", :tau_cl => "\\tau_{cl}",
     :r_s_gdl => "r_{s,gdl}", :r_s_mpl => "r_{s,mpl}", :r_s_cl => "r_{s,cl}",
-    :Dp_gdl => "D_{p,gdl}", :Dp_mpl => "D_{p,mpl}", :Dp_cl => "D_{p,cl}",
+    :Dp_mpl => "D_{p,mpl}", :Dp_cl => "D_{p,cl}",
     :theta_c_gdl => "\\theta_{c,gdl}", :theta_c_mpl => "\\theta_{c,mpl}", :theta_c_cl => "\\theta_{c,cl}",
     :theta_l_rem => "\\theta_{l,rem}", :K_v_liq_gas => "K_{v,l/g}", :gamma_sorp_l => "\\gamma_{sorp,l}",
     :gamma_cond => "\\gamma_{cond}", :gamma_evap => "\\gamma_{evap}",
