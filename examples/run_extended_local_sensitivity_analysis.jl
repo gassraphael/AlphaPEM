@@ -51,7 +51,7 @@ using AlphaPEM.Parametrisation.ExtendedLocalSensitivityAnalysis
 # CONFIGURATION
 # ─────────────────────────────────────────────────────────────────────────────
 
-const N_CANDIDATES = 2^10 # Sobol balance is guaranteed for a power-of-two sample size. A non-power-of-two edit is rounded up automatically.
+const N_CANDIDATES = 2^11 # Sobol balance is guaranteed for a power-of-two sample size. A non-power-of-two edit is rounded up automatically.
 const NB_GC = 1           # Number of gas-channel nodes: 1 for 1D, >1 for 1D+1D.
 const CURRENT_DENSITY_GRID = Float64[
     0.0, 0.03, 0.05, 0.1, 0.2, 0.6, 1.0, 1.2, 1.5, 1.7, 1.9, 2.1, 2.4, 2.7, 3.0
@@ -83,6 +83,7 @@ cfg = ExtendedLocalSensitivityConfig(
         ScreeningDataset(:ZSW_nominal, 2024, :full),             # Candidate must match this experimental polarization curve.
         ScreeningDataset(:ZSW_Pa_1_61_Pc_1_41, 2024, :full),     # Candidate must also match this curve.
     ],                                                           # A candidate is retained only if it passes screening on every listed dataset.
+    min_accepted_candidates = 50,                              # SCREENING GUARD: the run aborts if fewer candidates pass; the statistics over candidates would not be meaningful below.
 )
 validate_config(cfg)
 

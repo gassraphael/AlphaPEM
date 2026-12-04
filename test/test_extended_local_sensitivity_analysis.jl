@@ -178,25 +178,30 @@ end
         sim(θ, d) = θ[1] < 0 ? nothing : (fill(0.7 + θ[1], 3), fill(0.7, 3))
         for parallel in (false, true)
             cfg = ELSA.ExtendedLocalSensitivityConfig(parallel = parallel, screening_datasets = ds,
-                                                      screening_threshold_V = 0.3)
+                                                      screening_threshold_V = 0.3,
+                                                      min_accepted_candidates = 0)
             rec = ELSA.screen_candidates(phys, ds, cfg; simulate_fn = sim)
             @test [r.status for r in rec] == [:accepted, :rejected, :failed, :accepted]
             @test rec[1].error_V ≈ 0.1
             @test length(rec[1].dataset_errors_V) == 2
             @test [r.id for r in rec] == 1:4
         end
-        cfg = ELSA.ExtendedLocalSensitivityConfig(screening_datasets = ds)
+        cfg = ELSA.ExtendedLocalSensitivityConfig(screening_datasets = ds,
+                                                  min_accepted_candidates = 1)
         @test_throws ErrorException ELSA.screen_candidates(phys[:, 2:3], ds, cfg; simulate_fn = sim)
 
-        # Exactly 10% acceptance is allowed; a lower rate aborts screening.
+        # The guard requires at least min_accepted_candidates accepted candidates.
         threshold_design = zeros(1, 10)
         pass_first(θ, d) = θ[1] == 1.0 ? (fill(0.7, 3), fill(0.7, 3)) :
                                          (fill(1.1, 3), fill(0.7, 3))
         threshold_design[1, 1] = 1.0
-        @test length(ELSA.screen_candidates(threshold_design, ds, cfg; simulate_fn = pass_first)) == 10
-        below_threshold_design = hcat(threshold_design, zeros(1, 1))
+        cfg_min1 = ELSA.ExtendedLocalSensitivityConfig(
+            screening_datasets = ds, min_accepted_candidates = 1)
+        @test length(ELSA.screen_candidates(threshold_design, ds, cfg_min1; simulate_fn = pass_first)) == 10
+        cfg_min2 = ELSA.ExtendedLocalSensitivityConfig(
+            screening_datasets = ds, min_accepted_candidates = 2)
         @test_throws ErrorException ELSA.screen_candidates(
-            below_threshold_design, ds, cfg; simulate_fn = pass_first)
+            threshold_design, ds, cfg_min2; simulate_fn = pass_first)
         @test_throws ArgumentError ELSA.screen_candidates(zeros(1, 0), ds, cfg; simulate_fn = sim)
         @test_throws ArgumentError ELSA.screen_candidates(zeros(1, 1), ELSA.ScreeningDataset[], cfg;
                                                           simulate_fn = sim)

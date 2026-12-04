@@ -241,7 +241,7 @@ Raises
 ArgumentError
     If `datasets` is empty or `phys_design` contains no candidates.
 ErrorException
-    If fewer than 10% of candidates are accepted.
+    If fewer than `cfg.min_accepted_candidates` candidates are accepted.
 """
 function screen_candidates(phys_design::AbstractMatrix{<:Real},
                            datasets::Vector{ScreeningDataset},
@@ -312,13 +312,12 @@ function screen_candidates(phys_design::AbstractMatrix{<:Real},
     end
     _print_warning_summary(warning_counters)
 
-    # Summarize statuses and check the acceptance rate
+    # Summarize statuses and check that enough candidates passed for later statistics
     n_acc = count(r -> r.status == :accepted, records)
     n_fail = count(r -> r.status == :failed, records)
     @info "Screening: $n_acc accepted, $(n - n_acc - n_fail) rejected, $n_fail failed (of $n candidates)."
-    acceptance_rate = n_acc / n
-    acceptance_rate < 0.1 &&
-        error("Screening acceptance rate is $(round(100 * acceptance_rate; digits = 1)) %, below the 10 % minimum. Consider loosening screening_threshold_V or narrowing the parameter bounds (e.g. with ValidParameterRegion).")
+    n_acc < cfg.min_accepted_candidates &&
+        error("Screening accepted $n_acc candidates, below the minimum of $(cfg.min_accepted_candidates). Consider loosening screening_threshold_V or narrowing the parameter bounds (e.g. with ValidParameterRegion).")
     return records
 end
 

@@ -180,6 +180,8 @@ remaining parameters, so that their results can be compared.
 - `include_nominal::Bool`: Add the nominal parameter set as a candidate. Default `false`.
 - `screening_norm::Symbol`: `:linf` or `:rmse`. Default `:linf`.
 - `screening_threshold_V::Float64`: Maximum voltage error (V) for a candidate to be accepted. Default `0.3`.
+- `min_accepted_candidates::Int`: Minimum number of accepted candidates; fewer aborts the screening,
+  because the later statistics over the candidates would not be meaningful. Default `50`.
 - `seed::Int`: Random seed for reproducibility. Default `42`.
 
 # Execution
@@ -238,6 +240,7 @@ Base.@kwdef struct ExtendedLocalSensitivityConfig
     include_nominal::Bool                  = false         # Add the nominal parameter set as a screening candidate.
     screening_norm::Symbol                 = :linf         # Voltage-error metric used during screening (`:linf` or `:rmse`).
     screening_threshold_V::Float64         = 0.3           # Maximum allowed screening error (V).
+    min_accepted_candidates::Int           = 50            # Minimum accepted candidates; fewer aborts the screening.
     seed::Int                              = 42            # Seed for repeatable Sobol candidate generation.
     # Execution
     parallel::Bool                         = true          # Run independent work units concurrently when multiple Julia threads exist.
@@ -347,6 +350,7 @@ function validate_config(cfg::ExtendedLocalSensitivityConfig)::ExtendedLocalSens
     _check(cfg.n_candidates >= 1, "n_candidates must be positive")
     _check(cfg.screening_norm in (:linf, :rmse), "screening_norm must be :linf or :rmse")
     _check(cfg.screening_threshold_V > 0.0, "screening_threshold_V must be positive")
+    _check(cfg.min_accepted_candidates >= 0, "min_accepted_candidates must be non-negative")
     _check(!isempty(cfg.screening_datasets), "screening_datasets must not be empty")
     for d in cfg.screening_datasets
         _check(d.voltage_zone in (:full, :before_voltage_drop),
