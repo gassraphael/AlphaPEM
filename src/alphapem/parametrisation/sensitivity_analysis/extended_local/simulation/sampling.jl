@@ -141,6 +141,16 @@ function unit_design_to_physical(design::AbstractMatrix{<:Real}, params::Vector{
 end
 
 
+# Count how often each value appears, in a small Dict.
+function _count_values(values)::Dict{Symbol,Int}
+    counts = Dict{Symbol,Int}()
+    for v in values
+        counts[v] = get(counts, v, 0) + 1
+    end
+    return counts
+end
+
+
 """
     ScreeningRecord
 
@@ -152,6 +162,13 @@ Outcome of the screening of one candidate.
 - `status::Symbol`: `:accepted`, `:rejected` (error above threshold) or `:failed` (simulation failed).
 - `error_V::Float64`: Worst error (V) over the datasets, according to `screening_norm` (`NaN` if failed).
 - `dataset_errors_V::Vector{Float64}`: Error (V) on each screening dataset, in the order of `cfg.screening_datasets`.
+- `failure_cause::Symbol`: Why the simulation failed, for `:failed` records. One of
+  `:initial_state` (the stop happened at about `t = 0`: the cell cannot even start at the initial
+  current), `:oxygen_starvation` (the O₂ concentration at the Pt fell below the safety threshold
+  during the run), `:voltage_limit` (the cell voltage fell to zero during the run), `:timeout` (the
+  run exceeded `max_run_time_s`), `:solver_error` (the solver threw), `:no_outputs` (the run produced
+  no outputs), `:truncated` (the run stopped early for another reason, with only part of the
+  experimental points reached), `:unknown` (a custom simulator gave no detail) or `:none` (not failed).
 """
 struct ScreeningRecord
     id::Int
@@ -159,7 +176,12 @@ struct ScreeningRecord
     status::Symbol
     error_V::Float64
     dataset_errors_V::Vector{Float64}
+    failure_cause::Symbol
 end
+
+# Convenience constructor for records without failure detail (e.g. accepted ones or tests).
+ScreeningRecord(id, θ, status, error_V, dataset_errors_V) =
+    ScreeningRecord(id, θ, status, error_V, dataset_errors_V, :none)
 
 
 """
@@ -267,23 +289,31 @@ function screen_candidates(phys_design::AbstractMatrix{<:Real},
         status = :accepted
 
         # Evaluate the candidate against each experimental dataset
+        cause = :none
         for (m, ds) in enumerate(datasets)
+            # A simulator reports a failure as `nothing` (no detail) or `(nothing, cause)`;
+            # a thrown exception means a solver error.
             res = try
                 simulate_fn(θ, ds)
             catch
-                nothing
+                (nothing, :solver_error)
             end
-            e = res === nothing ? NaN : screening_error(res[1], res[2], cfg.screening_norm)
+            if res === nothing || res[1] === nothing
+                status = :failed
+                cause = res === nothing ? :unknown : res[2]
+                break
+            end
+            e = screening_error(res[1], res[2], cfg.screening_norm)
             errs[m] = e
-            # Distinguish a failed simulation from a valid candidate above the threshold.
             if !isfinite(e)
                 status = :failed
+                cause = :unknown
                 break
             end
             e > cfg.screening_threshold_V && (status = :rejected)
         end
         worst = status == :failed ? NaN : maximum(errs)
-        return ScreeningRecord(k, θ, status, worst, errs)
+        return ScreeningRecord(k, θ, status, worst, errs, cause)
     end
 
     # Run serially or in parallel, updating the shared progress bar safely.
@@ -316,6 +346,9 @@ function screen_candidates(phys_design::AbstractMatrix{<:Real},
     n_acc = count(r -> r.status == :accepted, records)
     n_fail = count(r -> r.status == :failed, records)
     @info "Screening: $n_acc accepted, $(n - n_acc - n_fail) rejected, $n_fail failed (of $n candidates)."
+    causes = sort!(collect(_count_values(r.failure_cause for r in records if r.status == :failed));
+                   by = last, rev = true)
+    isempty(causes) || @info "Screening failure causes" causes
     n_acc < cfg.min_accepted_candidates &&
         error("Screening accepted $n_acc candidates, below the minimum of $(cfg.min_accepted_candidates). Consider loosening screening_threshold_V or narrowing the parameter bounds (e.g. with ValidParameterRegion).")
     return records
@@ -341,8 +374,9 @@ cfg : ExtendedLocalSensitivityConfig
 Returns
 -------
 Function
-    Callable `(θ, dataset) -> (U_sim, U_exp)` with voltages in volts, or `nothing` when simulation
-    results cannot be extracted.
+    Callable `(θ, dataset) -> (U_sim, U_exp)` with voltages in volts on success, or
+    `(nothing, cause)` when the simulation fails; `cause` classifies the failure (see
+    [`ScreeningRecord`](@ref) for the possible values).
 """
 function alphapem_screening_simulator(params::Vector{ParameterBound}, cfg::ExtendedLocalSensitivityConfig)
     return function (θ::AbstractVector{<:Real}, ds::ScreeningDataset)
@@ -364,13 +398,58 @@ function alphapem_screening_simulator(params::Vector{ParameterBound}, cfg::Exten
             type_display = :no_display,
             physical_parameters = phys,
         )
-        simu = run_simulation(sim_cfg)
-        simu.outputs === nothing && return nothing
+        t0 = time()
+        simu = try
+            run_simulation(sim_cfg)
+        catch
+            return (nothing, :solver_error)
+        end
+        elapsed = time() - t0
+        simu.outputs === nothing && return (nothing, :no_outputs)
         # Extract simulated voltages and align them with the measured points
         _, U_sim = _polarization_points_cali(simu.outputs, simu.current_density, exp_data.i_exp)
-        length(U_sim) == length(exp_data.U_exp) || return nothing
+        length(U_sim) == length(exp_data.U_exp) ||
+            return (nothing, _classify_incomplete_run(simu, cfg.max_run_time_s, elapsed))
         return (Float64.(U_sim), Float64.(exp_data.U_exp))
     end
+end
+
+
+"""
+    _classify_incomplete_run(simu, max_run_time_s, elapsed) -> Symbol
+
+Classify why a simulation stopped before producing every experimental point.
+
+The final solver state reveals the safety stop that fired: a run ending at about `t = 0` means the
+initial state was already infeasible (`:initial_state`), a wall-clock duration close to
+`max_run_time_s` means a `:timeout`, a final cell voltage at zero means `:voltage_limit`, and a final
+O₂ concentration at the Pt close to the safety threshold means `:oxygen_starvation`. Anything else is
+`:truncated`.
+
+Parameters
+----------
+simu : AlphaPEM
+    Simulator after an incomplete run.
+max_run_time_s : Real
+    Configured wall-clock limit (s); `0` disables the timeout check.
+elapsed : Real
+    Measured wall-clock duration of the run (s).
+
+Returns
+-------
+Symbol
+    The failure cause.
+"""
+function _classify_incomplete_run(simu, max_run_time_s::Real, elapsed::Real)::Symbol
+    sol = simu.sol
+    t_end = (sol === nothing || isempty(sol.t)) ? 0.0 : sol.t[end]
+    t_end <= 1.0 && return :initial_state
+    max_run_time_s > 0 && elapsed >= 0.95 * max_run_time_s && return :timeout
+    derived = derived_outputs(simu.outputs)
+    isempty(derived.Ucell) && return :truncated
+    minimum(derived.Ucell) <= 1e-6 && return :voltage_limit
+    any(minimum(c) <= 1.05e-3 for c in derived.C_O2_Pt) && return :oxygen_starvation
+    return :truncated
 end
 
 

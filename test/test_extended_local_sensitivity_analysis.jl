@@ -185,7 +185,21 @@ end
             @test rec[1].error_V ≈ 0.1
             @test length(rec[1].dataset_errors_V) == 2
             @test [r.id for r in rec] == 1:4
+            @test [r.failure_cause for r in rec] == [:none, :none, :unknown, :none]
         end
+
+        # A simulator can report the cause of a failure; it is recorded per record.
+        cause_sim(θ, d) = (nothing, :oxygen_starvation)
+        cfg_cause = ELSA.ExtendedLocalSensitivityConfig(
+            screening_datasets = ds, min_accepted_candidates = 0)
+        rec_cause = ELSA.screen_candidates(zeros(1, 4), ds, cfg_cause; simulate_fn = cause_sim)
+        @test [r.failure_cause for r in rec_cause] == fill(:oxygen_starvation, 4)
+        # An exception thrown by the simulator is classified as a solver error.
+        throwing_sim(θ, d) = error("solver blew up")
+        rec_throw = ELSA.screen_candidates(zeros(1, 2), ds, cfg_cause; simulate_fn = throwing_sim)
+        @test [r.failure_cause for r in rec_throw] == fill(:solver_error, 2)
+        # The default record constructor leaves the cause at :none.
+        @test ELSA.ScreeningRecord(1, [0.0], :accepted, 0.0, Float64[]).failure_cause == :none
         cfg = ELSA.ExtendedLocalSensitivityConfig(screening_datasets = ds,
                                                   min_accepted_candidates = 1)
         @test_throws ErrorException ELSA.screen_candidates(phys[:, 2:3], ds, cfg; simulate_fn = sim)

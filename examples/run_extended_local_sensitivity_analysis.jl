@@ -1,19 +1,5 @@
 # -*- coding: utf-8 -*-
 
-# run_extended_local_sensitivity_analysis.jl
-#
-# Example script: extended local sensitivity and parameter-subset selection of AlphaPEM.
-#
-# This script only sets the analysis parameters and displays the outcome. The analysis itself is
-# coordinated step by step by `run_extended_local_sensitivity_analysis`
-# (src/alphapem/parametrisation/extended_local_sensitivity_analysis.jl).
-#
-# Long runs:
-#   - A checkpoint is written regularly. If the run is interrupted, set RESUME = true and launch the
-#     script again to continue where it stopped.
-#   - When the simulations are finished, the complete result is archived. Set LOAD_SAVED_RESULT = true
-#     to repeat the analysis (thresholds, figures, selection) without simulating again.
-#
 # Usage:
 #   julia --project=. examples/run_extended_local_sensitivity_analysis.jl
 
@@ -51,17 +37,14 @@ using AlphaPEM.Parametrisation.ExtendedLocalSensitivityAnalysis
 # CONFIGURATION
 # ─────────────────────────────────────────────────────────────────────────────
 
-const N_CANDIDATES = 2^11 # Sobol balance is guaranteed for a power-of-two sample size. A non-power-of-two edit is rounded up automatically.
+const N_CANDIDATES = 2^12 # Sobol balance is guaranteed for a power-of-two sample size. A non-power-of-two edit is rounded up automatically.
 const NB_GC = 1           # Number of gas-channel nodes: 1 for 1D, >1 for 1D+1D.
 const CURRENT_DENSITY_GRID = Float64[
     0.0, 0.03, 0.05, 0.1, 0.2, 0.6, 1.0, 1.2, 1.5, 1.7, 1.9, 2.1, 2.4, 2.7, 3.0
 ]
 const OPERATING_BOUNDS_OVERRIDES = Dict{Symbol, Tuple{Float64, Float64, Symbol}}()
-
-# Resume an interrupted run from its checkpoint (the screening is not repeated).
-const RESUME = false
-# Skip the simulations: reload the archived result of a previous run and only repeat the analysis.
-const LOAD_SAVED_RESULT = false
+const RESUME = false # Resume an interrupted run from its checkpoint (the screening is not repeated).
+const LOAD_SAVED_RESULT = false # Skip the simulations: reload the archived result of a previous run and only repeat the analysis.
 
 cfg = ExtendedLocalSensitivityConfig(
     n_candidates = N_CANDIDATES,                                 # Sobol candidates generated before experimental screening.

@@ -250,6 +250,9 @@ function write_extended_local_summary_yaml(
         "n_accepted" => length(result.candidates),
         "norm" => string(cfg.screening_norm),
         "datasets" => ["$(d.fuel_cell_type)_$(d.year)_$(d.voltage_zone)" for d in cfg.screening_datasets],
+        "failure_causes" => Dict(string(c) => n for (c, n) in sort!(collect(
+            _count_values(r.failure_cause for r in result.screening_records if r.status == :failed));
+            by = last, rev = true)),
     )
     design = Dict{String, Any}(
         "fuel_cell_type" => string(cfg.fuel_cell_type),
