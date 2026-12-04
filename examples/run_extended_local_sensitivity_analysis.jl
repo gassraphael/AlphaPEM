@@ -51,8 +51,8 @@ using AlphaPEM.Parametrisation.ExtendedLocalSensitivityAnalysis
 # CONFIGURATION
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Sobol balance is guaranteed for a power-of-two sample size. A non-power-of-two edit is rounded up automatically.
-const N_CANDIDATES = 2^9
+const N_CANDIDATES = 2^10 # Sobol balance is guaranteed for a power-of-two sample size. A non-power-of-two edit is rounded up automatically.
+const NB_GC = 1           # Number of gas-channel nodes: 1 for 1D, >1 for 1D+1D.
 const CURRENT_DENSITY_GRID = Float64[
     0.0, 0.03, 0.05, 0.1, 0.2, 0.6, 1.0, 1.2, 1.5, 1.7, 1.9, 2.1, 2.4, 2.7, 3.0
 ]
@@ -65,6 +65,7 @@ const LOAD_SAVED_RESULT = false
 
 cfg = ExtendedLocalSensitivityConfig(
     n_candidates = N_CANDIDATES,                                 # Sobol candidates generated before experimental screening.
+    nb_gc = NB_GC,                                               # Gas-channel spatial resolution.
     current_density_grid = CURRENT_DENSITY_GRID,                 # Shared current-density points for every operating case (A/cm²).
     current_density_zones = copy(DEFAULT_CURRENT_DENSITY_ZONES), # Magnitude summaries by current range; copy before customizing zone boundaries.
     pressure_gap = 0.2e5,                                        # Exact pressure difference: Pa_des - Pc_des (Pa).
