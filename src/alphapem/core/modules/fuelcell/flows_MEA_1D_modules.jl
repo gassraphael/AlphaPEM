@@ -867,7 +867,7 @@ function K0(element::Symbol,
 
     # Extraction of the parameters
     epsilon_p, alpha_p = pp.epsilon_p, pp.alpha_p
-    Dp_mpl, Dp_cl = pp.Dp_mpl, pp.Dp_cl # Blake-Kozeny equivalent grain diameters for the MPL and CL.
+    Dg_eq_mpl, Dg_eq_cl = pp.Dg_eq_mpl, pp.Dg_eq_cl # Blake-Kozeny equivalent grain diameters for the MPL and CL.
 
     if element == :gdl
         # According to the GDL porosity, the GDL compression effect is different.
@@ -880,10 +880,10 @@ function K0(element::Symbol,
                4.6e-6^2 / ((1 - epsilon_p)^alpha_p * ((alpha_p + 1) * epsilon - epsilon_p)^2) * exp(beta1 * epsilon_c)
 
     elseif element == :mpl
-        return (Dp_mpl^2 / 150) * (epsilon^3 / ((1 - epsilon)^2)) # Using the Blake-Kozeny equation.
+        return (Dg_eq_mpl^2 / 150) * (epsilon^3 / ((1 - epsilon)^2)) # Using the Blake-Kozeny equation.
 
     elseif element == :cl
-        return (Dp_cl^2 / 150) * (epsilon^3 / ((1 - epsilon)^2)) # Using the Blake-Kozeny equation.
+        return (Dg_eq_cl^2 / 150) * (epsilon^3 / ((1 - epsilon)^2)) # Using the Blake-Kozeny equation.
 
     else
         throw(ArgumentError("The element should be either 'gdl', 'mpl' or 'cl'."))
