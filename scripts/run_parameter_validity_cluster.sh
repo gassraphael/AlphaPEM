@@ -336,8 +336,10 @@ echo "==========================================================================
 echo "              Julia Environment Configuration"
 echo "================================================================================"
 
-# Use Julia directly from PATH
-julia_version=$(julia --version)
+source scripts/cluster_julia.sh || exit 1
+ensure_alphapem_julia || exit 1
+
+julia_version=$(run_julia --version)
 echo "[INFO] Using: $julia_version"
 
 # Sanity check: the Julia depot filesystem must have enough free space for
@@ -354,13 +356,13 @@ fi
 # versions (e.g. PureKLU 1.1.0) that a stale General clone on the cluster does not know
 # about, which fails with "Unsatisfiable requirements detected".
 echo "[INFO] Updating Julia registries..."
-julia --project -e 'using Pkg; Pkg.Registry.update()'
+run_julia --project -e 'using Pkg; Pkg.Registry.update()'
 
 # Instantiate strictly from the committed Manifest.toml.
 # Do NOT call Pkg.resolve() here: it re-resolves the whole dependency graph against the
 # registry and discards the known-good pinned versions shipped with the project.
 echo "[INFO] Instantiating Julia project..."
-julia --project -e 'using Pkg; Pkg.instantiate()'
+run_julia --project -e 'using Pkg; Pkg.instantiate()'
 if [ $? -ne 0 ]; then
     echo "[ERROR] Instantiation failed. Aborting job."
     exit 1
@@ -376,7 +378,7 @@ echo "[INFO] Project instantiated successfully"
 export R_HOME=$(R RHOME)
 echo "[INFO] R_HOME: $R_HOME"
 echo "[INFO] Building RCall against r-env..."
-julia --project -e 'using Pkg; Pkg.build("RCall")'
+run_julia --project -e 'using Pkg; Pkg.build("RCall")'
 if [ $? -ne 0 ]; then
     echo "[ERROR] Pkg.build(\"RCall\") failed. Aborting job."
     exit 1
@@ -384,7 +386,7 @@ fi
 
 # Precompile the whole environment: any failure is a real one and must stop the job.
 echo "[INFO] Precompiling packages..."
-julia --project -e 'using Pkg; Pkg.precompile()'
+run_julia --project -e 'using Pkg; Pkg.precompile()'
 if [ $? -ne 0 ]; then
     echo "[ERROR] Precompilation failed. Aborting job."
     exit 1
@@ -393,7 +395,7 @@ fi
 # Warm AlphaPEM's own cache and check the environment actually loads (RCall included),
 # before paying for the full LHS batch simulation.
 echo "[INFO] Warming AlphaPEM cache..."
-julia --project -e 'using AlphaPEM'
+run_julia --project -e 'using AlphaPEM'
 if [ $? -ne 0 ]; then
     echo "[ERROR] AlphaPEM failed to load. Aborting job."
     exit 1
@@ -436,7 +438,7 @@ start_periodic_sync
 
 # Launch Julia in the background so the shell can react to SIGTERM
 echo "[INFO] Launching Julia..."
-julia --threads=$NCPUS --project examples/run_parameter_validity.jl &
+run_julia --threads=$NCPUS --project examples/run_parameter_validity.jl &
 JULIA_PID=$!
 
 wait "$JULIA_PID"
