@@ -210,6 +210,13 @@ unset DISPLAY
 export JULIA_PKG_PRECOMPILE_AUTO=0
 
 
+# **R Environment Setup:**
+echo "================================================================================"
+echo "              R Environment Setup"
+echo "================================================================================"
+source scripts/cluster_r.sh || exit 1
+activate_alphapem_r || exit 1
+
 # **Julia Environment Configuration:**
 echo "================================================================================"
 echo "              Julia Environment Configuration"
@@ -247,6 +254,12 @@ if [ $? -ne 0 ]; then
     exit 1
 fi
 echo "[INFO] Project instantiated successfully"
+
+# RCall resolves the R installation at build time.
+if ! build_alphapem_rcall; then
+    echo "[ERROR] Pkg.build(\"RCall\") failed. Aborting job."
+    exit 1
+fi
 
 # Precompile the whole environment: any failure is a real one and must stop the job.
 echo "[INFO] Precompiling packages..."

@@ -4,6 +4,9 @@ This directory contains utility scripts for running AlphaPEM, particularly on HP
 ## Shared Julia runtime
 The cluster job scripts use `cluster_julia.sh` to read the required Julia version from the `julia_version` field in `Manifest.toml`. When Juliaup is available, the helper installs that version if needed and invokes it explicitly; otherwise, the Julia already on `PATH` must match. The cluster scripts instantiate the manifest rather than resolving a new dependency graph.
 
+## Shared R runtime
+The cluster job scripts use `cluster_r.sh` to locate and activate the existing Conda `r-env` environment, set `R_HOME`, and build RCall before precompilation. Install Miniforge and create `r-env` once on the login node; PBS jobs do not rely on interactive shell startup files such as `.bashrc`.
+
 ## `run_calibration_cluster.sh`
 PBS (Portable Batch System) script that submits an AlphaPEM calibration job on a cluster. It prepares a temporary workspace, configures Python dependencies, runs the calibration module, and copies results back to the original project directory.
 

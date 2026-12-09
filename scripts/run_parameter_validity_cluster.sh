@@ -223,49 +223,8 @@ echo "==========================================================================
 echo "              R / IRD Environment Setup"
 echo "================================================================================"
 
-# Locate the Miniforge installation holding the "r-env" environment (R + C++ compiler),
-# created once on the login node as described in README.md § Installation, step 4.
-# Several candidates are probed instead of hard-coding "$HOME/miniforge3": see the UID
-# collision documented in "Environment Preparation" above. Set ALPHAPEM_CONDA_ROOT to
-# override if Miniforge lives elsewhere.
-CONDA_ROOT=""
-for candidate in "$ALPHAPEM_CONDA_ROOT" "$HOME/miniforge3" "$PBS_O_HOME/miniforge3" \
-                 "$HOME/miniconda3" "$PBS_O_HOME/miniconda3"; do
-    if [ -n "$candidate" ] && [ -f "$candidate/etc/profile.d/conda.sh" ]; then
-        CONDA_ROOT="$candidate"
-        break
-    fi
-done
-if [ -z "$CONDA_ROOT" ] && command -v conda &> /dev/null; then
-    CONDA_ROOT=$(conda info --base 2>/dev/null)
-fi
-
-if [ -z "$CONDA_ROOT" ] || [ ! -f "$CONDA_ROOT/etc/profile.d/conda.sh" ]; then
-    echo "[ERROR] No conda installation found (looked for etc/profile.d/conda.sh under"
-    echo "[ERROR]   \$ALPHAPEM_CONDA_ROOT, \$HOME/miniforge3, \$PBS_O_HOME/miniforge3, ...)."
-    echo "[ERROR] Install Miniforge once on the login node (README.md § Installation, step 4),"
-    echo "[ERROR] or point ALPHAPEM_CONDA_ROOT at an existing installation."
-    exit 1
-fi
-echo "[INFO] Conda base: $CONDA_ROOT"
-
-source "$CONDA_ROOT/etc/profile.d/conda.sh"
-if ! conda activate r-env; then
-    echo "[ERROR] 'conda activate r-env' failed under $CONDA_ROOT."
-    echo "[ERROR] Available environments:"
-    conda env list 2>&1 | sed 's/^/[ERROR]   /'
-    exit 1
-fi
-
-if ! command -v Rscript &> /dev/null; then
-    echo "[ERROR] Rscript not found in PATH after 'conda activate r-env'."
-    echo "[ERROR] Create the environment once on the login node (README.md § Installation, step 4):"
-    echo "[ERROR]   conda create -y -n r-env -c conda-forge r-base=4.3.2 cmake compilers \\"
-    echo "[ERROR]       libcurl openssl libxml2 libwebp libpng libtiff libjpeg-turbo \\"
-    echo "[ERROR]       freetype fontconfig harfbuzz fribidi"
-    exit 1
-fi
-echo "[INFO] Using: $(Rscript --version 2>&1)"
+source scripts/cluster_r.sh || exit 1
+activate_alphapem_r || exit 1
 
 # Clone the IRD package if not already present (README.md § Installation, step 4.b).
 IRD_PKG_DIR="$PBS_TMPDIR/$PROJECT_NAME/external/IRD_method_2023/irdpackage"
@@ -375,11 +334,7 @@ echo "[INFO] Project instantiated successfully"
 # was ever built without R, it keeps `Rhome = ""` and declares `__precompile__(false)`
 # ("No R installation found by RCall.jl ... Importing RCall will fail"), which propagates
 # to AlphaPEM since src/.../validity/ird_interface.jl does `using RCall`.
-export R_HOME=$(R RHOME)
-echo "[INFO] R_HOME: $R_HOME"
-echo "[INFO] Building RCall against r-env..."
-run_julia --project -e 'using Pkg; Pkg.build("RCall")'
-if [ $? -ne 0 ]; then
+if ! build_alphapem_rcall; then
     echo "[ERROR] Pkg.build(\"RCall\") failed. Aborting job."
     exit 1
 fi
