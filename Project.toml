@@ -1,7 +1,7 @@
 name = "AlphaPEM"
 uuid = "5b79a72d-1548-47c5-a674-b96c56ecabf8"
 license = "BSD-3-Clause"
-version = "2.0.1"
+version = "2.0.2"
 authors = ["Raphael Gass <raphael.gass@univ-reunion.fr>"]
 
 [deps]
