@@ -3,13 +3,16 @@
 """
 Benchmark `run_step`, `run_pola` and `run_eis` across configurable `nb_gc` values.
 
+For each scenario/`nb_gc` combination, the benchmark records:
+- Optionally, repeated first calls in separate Julia processes, with the number of trials
+  controlled by `BENCHMARK_RUNS`. Each includes JIT compilation and the simulation itself,
+  but excludes process startup and package loading.
+- Repeated execution times after compilation in the main process, using the same number of trials.
+
 Defaults:
 - nb_gc values: 1, 5
-- 5 measured run per scenario/nb_gc (BENCHMARK_RUNS=5)
-
-Mandatory warm-up sequence (not measured):
-1) run_step with nb_gc = 1
-2) run_pola with nb_gc = 1
+- runs per phase and scenario/nb_gc: 5 (BENCHMARK_RUNS=5)
+- compilation timing: enabled (toggle `INCLUDE_COMPILATION_TIMING` below)
 
 Outputs:
 - Console summary
@@ -26,6 +29,12 @@ using AlphaPEM.Config: SimulationConfig, StepParams, PolarizationParams, EISPara
 using AlphaPEM.Application: run_simulation
 
 const DEFAULT_NB_GC_VALUES = [1, 5]
+# Set to false to skip first-call measurements in fresh Julia processes.
+const INCLUDE_COMPILATION_TIMING = false
+const COLD_RESULT_MARKER = "__ALPHAPEM_COLD_RESULT__"
+const BENCHMARK_SCENARIOS = ("step", "pola", "eis")
+const BENCHMARK_PHASES = INCLUDE_COMPILATION_TIMING ?
+    ("first_run_with_compilation", "measured") : ("measured",)
 
 function parse_nb_gc_values()
     raw = strip(get(ENV, "BENCHMARK_NB_GC", ""))
@@ -101,6 +110,17 @@ function make_eis_cfg(nb_gc::Int)
     )
 end
 
+function make_cfg(scenario::String, nb_gc::Int)
+    if scenario == "step"
+        return make_step_cfg(nb_gc)
+    elseif scenario == "pola"
+        return make_pola_cfg(nb_gc)
+    elseif scenario == "eis"
+        return make_eis_cfg(nb_gc)
+    end
+    throw(ArgumentError("Unknown benchmark scenario: $(scenario)"))
+end
+
 function timed_run(cfg::SimulationConfig)
     GC.gc()
     m = @timed try
@@ -114,22 +134,87 @@ function timed_run(cfg::SimulationConfig)
     return (status = status, err = err_msg, time_s = m.time, alloc_gb = m.bytes / 1e9, gc_s = m.gctime)
 end
 
+function run_cold_worker()
+    length(ARGS) == 3 || throw(ArgumentError("Cold worker expects a scenario and nb_gc value."))
+    scenario = ARGS[2]
+    nb_gc = parse(Int, ARGS[3])
+    result = timed_run(make_cfg(scenario, nb_gc))
+    err = replace(result.err, '\t' => ' ', '\n' => ' ', '\r' => ' ')
+    println(
+        COLD_RESULT_MARKER, '\t',
+        result.status, '\t',
+        repr(result.time_s), '\t',
+        repr(result.alloc_gb), '\t',
+        repr(result.gc_s), '\t',
+        err,
+    )
+end
+
+function cold_timed_run(scenario::String, nb_gc::Int)
+    project_dir = normpath(joinpath(@__DIR__, "..", ".."))
+    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$project_dir $(abspath(@__FILE__)) --cold-worker $scenario $nb_gc`
+    output = try
+        read(cmd, String)
+    catch err
+        if err isa Base.ProcessFailedException
+            return (
+                status = "fail",
+                err = "Cold-start subprocess failed: $(sprint(showerror, err))",
+                time_s = NaN,
+                alloc_gb = NaN,
+                gc_s = NaN,
+            )
+        end
+        rethrow()
+    end
+
+    result_lines = filter(line -> startswith(line, COLD_RESULT_MARKER * '\t'), split(chomp(output), '\n'))
+    length(result_lines) == 1 ||
+        throw(ErrorException("Expected one cold-worker result line; received $(length(result_lines))."))
+    fields = split(only(result_lines), '\t'; limit=6, keepempty=true)
+    length(fields) == 6 || throw(ErrorException("Malformed cold-worker result: $(only(result_lines))"))
+
+    return (
+        status = fields[2],
+        time_s = parse(Float64, fields[3]),
+        alloc_gb = parse(Float64, fields[4]),
+        gc_s = parse(Float64, fields[5]),
+        err = fields[6],
+    )
+end
+
+function result_row(phase::String, scenario::String, nb_gc::Int, run_index::Int, result)
+    return (
+        timestamp = Dates.format(now(), dateformat"yyyy-mm-ddTHH:MM:SS"),
+        phase = phase,
+        scenario = scenario,
+        nb_gc = nb_gc,
+        run_index = run_index,
+        status = result.status,
+        time_s = result.time_s,
+        alloc_gb = result.alloc_gb,
+        gc_s = result.gc_s,
+        err = result.err,
+    )
+end
+
 function compute_statistics(rows)
-    measured = filter(r -> r.phase == "measured", rows)
     stats = Dict()
 
-    for scenario in ("step", "pola", "eis")
-        scenario_rows = filter(r -> r.scenario == scenario, measured)
-        isempty(scenario_rows) && continue
-        for nb_gc in sort(unique(r.nb_gc for r in scenario_rows))
-            subset = filter(r -> r.scenario == scenario && r.nb_gc == nb_gc, measured)
-            if !isempty(subset)
-                stats[(scenario, nb_gc)] = (
-                    avg_time = mean(r.time_s for r in subset),
-                    avg_alloc = mean(r.alloc_gb for r in subset),
-                    avg_gc = mean(r.gc_s for r in subset),
-                    runs = length(subset),
-                )
+    for phase in BENCHMARK_PHASES
+        phase_rows = filter(r -> r.phase == phase, rows)
+        for scenario in BENCHMARK_SCENARIOS
+            scenario_rows = filter(r -> r.scenario == scenario, phase_rows)
+            for nb_gc in sort(unique(r.nb_gc for r in scenario_rows))
+                subset = filter(r -> r.nb_gc == nb_gc, scenario_rows)
+                if !isempty(subset)
+                    stats[(phase, scenario, nb_gc)] = (
+                        avg_time = mean(r.time_s for r in subset),
+                        avg_alloc = mean(r.alloc_gb for r in subset),
+                        avg_gc = mean(r.gc_s for r in subset),
+                        runs = length(subset),
+                    )
+                end
             end
         end
     end
@@ -140,16 +225,19 @@ function print_statistics_table(rows)
     stats = compute_statistics(rows)
     isempty(stats) && return
 
-    println("\n=== Summary Statistics (Average across all runs) ===")
-    @printf("%-8s | %-6s | %-8s | %-10s | %-10s | %-10s\n", "Scenario", "nb_gc", "Runs", "Time (s)", "Alloc (GB)", "GC (s)")
-    println("-----------------------------------------------------------")
+    println("\n=== Summary Statistics (Average across runs) ===")
+    @printf("%-30s | %-8s | %-6s | %-8s | %-10s | %-10s | %-10s\n",
+        "Phase", "Scenario", "nb_gc", "Runs", "Time (s)", "Alloc (GB)", "GC (s)")
+    println("----------------------------------------------------------------------------------------------")
 
-    for scenario in ("step", "pola", "eis")
-        for nb_gc in sort(collect(Set(r.nb_gc for r in rows if r.scenario == scenario && r.phase == "measured")))
-            if haskey(stats, (scenario, nb_gc))
-                s = stats[(scenario, nb_gc)]
-                @printf("%-8s | %-6d | %-8d | %-10.4f | %-10.4f | %-10.4f\n",
-                    scenario, nb_gc, s.runs, s.avg_time, s.avg_alloc, s.avg_gc)
+    for phase in BENCHMARK_PHASES
+        for scenario in BENCHMARK_SCENARIOS
+            for nb_gc in sort(collect(Set(r.nb_gc for r in rows if r.scenario == scenario && r.phase == phase)))
+                if haskey(stats, (phase, scenario, nb_gc))
+                    s = stats[(phase, scenario, nb_gc)]
+                    @printf("%-30s | %-8s | %-6d | %-8d | %-10.4f | %-10.4f | %-10.4f\n",
+                        phase, scenario, nb_gc, s.runs, s.avg_time, s.avg_alloc, s.avg_gc)
+                end
             end
         end
     end
@@ -182,13 +270,15 @@ function write_csv(path, rows)
         date_str = Dates.format(Dates.now(), dateformat"yyyy-mm-dd HH:MM:SS")
         println(io, "# Generated: $(date_str)")
         if !isempty(stats)
-            println(io, "# SUMMARY STATISTICS (Average across all runs)")
-            println(io, "scenario,nb_gc,avg_time_s,avg_alloc_gb,avg_gc_s")
-            for scenario in ("step", "pola", "eis")
-                for nb_gc in sort(collect(Set(r.nb_gc for r in rows if r.scenario == scenario && r.phase == "measured")))
-                    if haskey(stats, (scenario, nb_gc))
-                        s = stats[(scenario, nb_gc)]
-                        println(io, "$(scenario),$(nb_gc),$(s.avg_time),$(s.avg_alloc),$(s.avg_gc)")
+            println(io, "# SUMMARY STATISTICS (averages by phase)")
+            println(io, "phase,scenario,nb_gc,runs,avg_time_s,avg_alloc_gb,avg_gc_s")
+            for phase in BENCHMARK_PHASES
+                for scenario in BENCHMARK_SCENARIOS
+                    for nb_gc in sort(collect(Set(r.nb_gc for r in rows if r.scenario == scenario && r.phase == phase)))
+                        if haskey(stats, (phase, scenario, nb_gc))
+                            s = stats[(phase, scenario, nb_gc)]
+                            println(io, "$(phase),$(scenario),$(nb_gc),$(s.runs),$(s.avg_time),$(s.avg_alloc),$(s.avg_gc)")
+                        end
                     end
                 end
             end
@@ -214,19 +304,21 @@ function write_csv(path, rows)
 end
 
 function print_summary(rows)
-    measured = filter(r -> r.phase == "measured", rows)
-
     println("\nBenchmark results")
     println("-----------------")
-    for scenario in ("step", "pola")
-#    for scenario in ("step", "pola", "eis")
-        sub = filter(r -> r.scenario == scenario, measured)
-        isempty(sub) && continue
-        println("\nScenario: ", scenario)
-        @printf("%-6s | %-6s | %-8s | %-10s | %-10s | %-10s\n", "nb_gc", "Run", "Status", "Time (s)", "Alloc (GB)", "GC (s)")
-        println("----------------------------------------------------------------")
-        for r in sub
-            @printf("%-6d | %-6d | %-8s | %-10.4f | %-10.4f | %-10.4f\n", r.nb_gc, r.run_index, r.status, r.time_s, r.alloc_gb, r.gc_s)
+    println("First-call timings include JIT compilation and simulation execution.")
+    for phase in BENCHMARK_PHASES
+        phase_rows = filter(r -> r.phase == phase, rows)
+        isempty(phase_rows) && continue
+        title = phase == "first_run_with_compilation" ?
+            "First calls (fresh Julia process)" : "Execution after compilation"
+        println("\n", title)
+        @printf("%-8s | %-6s | %-6s | %-8s | %-10s | %-10s | %-10s\n",
+            "Scenario", "nb_gc", "Run", "Status", "Time (s)", "Alloc (GB)", "GC (s)")
+        println("--------------------------------------------------------------------------------")
+        for r in phase_rows
+            @printf("%-8s | %-6d | %-6d | %-8s | %-10.4f | %-10.4f | %-10.4f\n",
+                r.scenario, r.nb_gc, r.run_index, r.status, r.time_s, r.alloc_gb, r.gc_s)
         end
     end
 
@@ -235,6 +327,7 @@ end
 
 function main()
     runs = parse(Int, get(ENV, "BENCHMARK_RUNS", "5"))
+    runs >= 1 || throw(ArgumentError("BENCHMARK_RUNS must be >= 1."))
     nb_gc_values = parse_nb_gc_values()
 
     out_dir = joinpath(@__DIR__, "..", "results", "benchmark")
@@ -243,74 +336,37 @@ function main()
 
     rows = NamedTuple[]
 
-    println("Warm-up #1: run_step with nb_gc = 1")
-    warm_step = timed_run(make_step_cfg(1))
-    push!(rows, (
-        timestamp = Dates.format(now(), dateformat"yyyy-mm-ddTHH:MM:SS"),
-        phase = "warmup",
-        scenario = "step",
-        nb_gc = 1,
-        run_index = 0,
-        status = warm_step.status,
-        time_s = warm_step.time_s,
-        alloc_gb = warm_step.alloc_gb,
-        gc_s = warm_step.gc_s,
-        err = warm_step.err,
-    ))
+    if INCLUDE_COMPILATION_TIMING
+        # Cold-start measurements: one first call per fresh Julia process.
+        println("Measuring first calls in fresh Julia processes...")
+        for scenario in BENCHMARK_SCENARIOS
+            for nb_gc in nb_gc_values
+                for i in 1:runs
+                    println("First call ", i, "/", runs, " | scenario=", scenario, " nb_gc=", nb_gc)
+                    result = cold_timed_run(scenario, nb_gc)
+                    push!(rows, result_row("first_run_with_compilation", scenario, nb_gc, i, result))
+                end
+            end
+        end
+    end
 
-    println("Warm-up #2: run_pola with nb_gc = 1")
-    warm_pola = timed_run(make_pola_cfg(1))
-    push!(rows, (
-        timestamp = Dates.format(now(), dateformat"yyyy-mm-ddTHH:MM:SS"),
-        phase = "warmup",
-        scenario = "pola",
-        nb_gc = 1,
-        run_index = 0,
-        status = warm_pola.status,
-        time_s = warm_pola.time_s,
-        alloc_gb = warm_pola.alloc_gb,
-        gc_s = warm_pola.gc_s,
-        err = warm_pola.err,
-    ))
+    # Warm each configuration in this process before timing compiled executions.
+    println("\nWarming each scenario/nb_gc configuration before measuring execution...")
+    for scenario in BENCHMARK_SCENARIOS
+        for nb_gc in nb_gc_values
+            println("Warm-up | scenario=", scenario, " nb_gc=", nb_gc)
+            result = timed_run(make_cfg(scenario, nb_gc))
+            push!(rows, result_row("warmup", scenario, nb_gc, 0, result))
+        end
+    end
 
-    println("Warm-up #3: run_eis with nb_gc = 1")
-    warm_eis = timed_run(make_eis_cfg(1))
-    push!(rows, (
-        timestamp = Dates.format(now(), dateformat"yyyy-mm-ddTHH:MM:SS"),
-        phase = "warmup",
-        scenario = "eis",
-        nb_gc = 1,
-        run_index = 0,
-        status = warm_eis.status,
-        time_s = warm_eis.time_s,
-        alloc_gb = warm_eis.alloc_gb,
-        gc_s = warm_eis.gc_s,
-        err = warm_eis.err,
-    ))
-
-    for scenario in ("step", "pola", "eis")
+    # Repeated execution measurements after compilation.
+    for scenario in BENCHMARK_SCENARIOS
         for nb_gc in nb_gc_values
             for i in 1:runs
                 println("Measured run ", i, "/", runs, " | scenario=", scenario, " nb_gc=", nb_gc)
-                result = if scenario == "step"
-                    timed_run(make_step_cfg(nb_gc))
-                elseif scenario == "pola"
-                    timed_run(make_pola_cfg(nb_gc))
-                else
-                    timed_run(make_eis_cfg(nb_gc))
-                end
-                push!(rows, (
-                    timestamp = Dates.format(now(), dateformat"yyyy-mm-ddTHH:MM:SS"),
-                    phase = "measured",
-                    scenario = scenario,
-                    nb_gc = nb_gc,
-                    run_index = i,
-                    status = result.status,
-                    time_s = result.time_s,
-                    alloc_gb = result.alloc_gb,
-                    gc_s = result.gc_s,
-                    err = result.err,
-                ))
+                result = timed_run(make_cfg(scenario, nb_gc))
+                push!(rows, result_row("measured", scenario, nb_gc, i, result))
             end
         end
     end
@@ -319,8 +375,12 @@ function main()
     print_summary(rows)
     println("\nCSV written: ", out_csv)
 
-    failures = filter(r -> r.phase == "measured" && r.status != "ok", rows)
+    failures = filter(r -> r.status != "ok", rows)
     isempty(failures) || error("Some benchmark runs failed. See CSV for details: $(out_csv)")
 end
 
-main()
+if !isempty(ARGS) && ARGS[1] == "--cold-worker"
+    run_cold_worker()
+else
+    main()
+end
