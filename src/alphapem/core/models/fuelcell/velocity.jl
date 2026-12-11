@@ -5,7 +5,7 @@
 
 # ________________________________________________________Velocity______________________________________________________
 
-"""Build GC velocity/pressure profiles from inlet molar flows (in-place, zero allocation).
+"""Build GC velocity/pressure profiles from inlet molar flows (in-place, using preallocated workspaces).
 
 Parameters
 ----------

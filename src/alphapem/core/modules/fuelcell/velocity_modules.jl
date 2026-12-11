@@ -5,7 +5,7 @@
 
 # _____________________________________________________Velocity modules____________________________________________________
 
-"""Calculate intermediate values for velocity computation: GC thermodynamics, viscosities, and GC/GDL interface fluxes (in-place, zero allocation).
+"""Calculate intermediate values for velocity computation: GC thermodynamics, viscosities, and GC/GDL interface fluxes (in-place, using preallocated workspaces).
 
 Parameters
 ----------

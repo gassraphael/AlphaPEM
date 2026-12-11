@@ -5,7 +5,7 @@
 
 # _________________________________________________Heat transfer modules________________________________________________
 
-"""Calculate intermediate values for the heat transfer calculation (in-place, zero allocation).
+"""Calculate intermediate values for the heat transfer calculation (in-place, using preallocated workspaces).
 
 Parameters
 ----------

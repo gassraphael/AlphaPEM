@@ -6,7 +6,7 @@ and to implement integration events.
 
 # ____________________________________________Differential equations modules____________________________________________
 
-"""Calculate typed intermediate values used by differential equations (in-place, zero allocation)."""
+"""Calculate typed intermediate values used by differential equations (using preallocated workspaces where available)."""
 function calculate_dif_eq_int_values(t::Float64,
                                      sv,
                                      fc::AbstractFuelCell,
@@ -801,7 +801,7 @@ function _pack_cell_derivative_1D!(dy::AbstractVector{Float64}, offset::Int,
     return nothing
 end
 
-"""Write all GC-node typed derivatives directly into `dy` with zero allocations (SciML iip convention)."""
+"""Write all GC-node typed derivatives directly into `dy` (SciML in-place convention)."""
 function _pack_fuelcell_derivative_p2d!(dydt::AbstractVector{Float64},
                                          d::FuelCellDerivativeP2D{nb_gdl, nb_mpl, nb_gc},
                                          n_vars_cell_1D::Int) where {nb_gdl, nb_mpl, nb_gc}

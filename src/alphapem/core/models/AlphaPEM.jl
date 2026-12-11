@@ -427,8 +427,9 @@ end
 """Pre-allocate workspace buffers, pack all external data, and return the in-place
 DAE residual closure `residual!(res, dydt, y, p, t)`.
 
-All mutable work arrays are allocated once here and reused at every residual call
-to achieve zero allocation per call inside the solver loop."""
+The solver workspaces are allocated once here and reused at every residual call to
+reduce allocations inside the solver loop. The residual itself still creates some
+temporary objects per call, so it is not allocation-free."""
 function _build_dae_residual(simu::AlphaPEM, dims,
                                solver_state_scaling::AbstractVector{Float64},
                                initial_scaled_variable_values::AbstractVector{Float64},
