@@ -277,8 +277,18 @@ function screen_candidates(phys_design::AbstractMatrix{<:Real},
     # Prepare candidate-indexed storage to preserve the design order when computed in parallel
     records = Vector{ScreeningRecord}(undef, n)
     warning_counters = _new_warning_counters()
-    prog = Progress(n; desc = "Extended local sensitivity screening: ", barlen = 40, color = :cyan)
+    n_progress_steps = n * length(datasets)
+    prog = Progress(n_progress_steps;
+                    desc = "Extended local sensitivity screening: ",
+                    barlen = 40, color = :cyan)
     prog_lock = ReentrantLock()
+    function advance_progress!(steps::Int = 1)
+        steps > 0 || return nothing
+        lock(prog_lock) do
+            next!(prog; step = steps)
+        end
+        return nothing
+    end
     old_blas_threads = cfg.parallel && Threads.nthreads() > 1 ? BLAS.get_num_threads() : nothing
     old_blas_threads !== nothing && BLAS.set_num_threads(1)
     restore_solver_messages = _mute_solver_messages!(cfg.mute_solver_messages)
@@ -299,9 +309,12 @@ function screen_candidates(phys_design::AbstractMatrix{<:Real},
             catch
                 (nothing, :solver_error)
             end
+            advance_progress!()
             if res === nothing || res[1] === nothing
                 status = :failed
                 cause = res === nothing ? :unknown : res[2]
+                # Count the remaining datasets as skipped work for this already-failed candidate.
+                advance_progress!(length(datasets) - m)
                 break
             end
             e = screening_error(res[1], res[2], cfg.screening_norm)
@@ -309,6 +322,8 @@ function screen_candidates(phys_design::AbstractMatrix{<:Real},
             if !isfinite(e)
                 status = :failed
                 cause = :unknown
+                # Count the remaining datasets as skipped work for this already-failed candidate.
+                advance_progress!(length(datasets) - m)
                 break
             end
             e > cfg.screening_threshold_V && (status = :rejected)
@@ -325,15 +340,11 @@ function screen_candidates(phys_design::AbstractMatrix{<:Real},
                 @sync for k in 1:n
                     Threads.@spawn begin
                         records[k] = screen_one(k)
-                        lock(prog_lock) do
-                            next!(prog)
-                        end
                     end
                 end
             else
                 for k in 1:n
                     records[k] = screen_one(k)
-                    next!(prog)
                 end
             end
         finally
