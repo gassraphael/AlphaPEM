@@ -17,9 +17,9 @@ const SUPPORTED_OUTPUTS = (:voltage,)
 """
     OPERATING_CONDITIONS_NAMES_FOR_PARAMETRISATION
 
-Names of the independent operating conditions varied in the factorial library. Each condition takes its lower
-bound, midpoint, and upper bound, forming the complete `3^6 = 729` combinations. `Pc_des` is
-not included because it is derived from `Pa_des` and the configured pressure gap.
+Names of the independent operating conditions varied in the operating-case library. They span the six
+dimensions of the Sobol design that generates the cases, each between its effective lower and upper
+bound. `Pc_des` is not included because it is derived from `Pa_des` and the configured pressure gap.
 """
 const OPERATING_CONDITIONS_NAMES_FOR_PARAMETRISATION = (
     :T_des, :Pa_des, :Sa, :Sc, :Phi_a_des, :Phi_c_des
@@ -125,12 +125,16 @@ Configuration of the extended local sensitivity and identifiability analysis.
   from the analysis), `:round` rounds the perturbed levels. Default `:fix`.
 
 # Operating cases
+- `n_operating_cases::Int`: Number of operating cases, drawn with a scrambled Sobol sequence in the
+  six-dimensional box of the effective operating-condition bounds. Like the parameter candidates, it is
+  rounded up to the next power of 2 to preserve the balance of the design. The cases are generated
+  with the seed `seed + 1`, so the design differs from the one of the parameter candidates. Default `64`.
 - `operating_bounds_overrides::Dict{Symbol,Tuple{Float64,Float64,Symbol}}`: Partial overrides
   for `OPERATING_CONDITIONS_BOUNDS`. Unspecified bounds retain their defaults.
 - `base_operating_conditions::Union{Nothing,OperatingConditions}`: Starting operating conditions
   for every generated case. If `nothing`, use the selected fuel cell's nominal conditions;
   otherwise use this value as the base. The six parameterized conditions are replaced by their
-  design levels, while fields not parameterized (e.g. `y_H2_in`, `i_min_stoich`) retain the base
+  design values, while fields not parameterized (e.g. `y_H2_in`, `i_min_stoich`) retain the base
   values.
 - `pressure_gap::Float64`: Exact `Pa_des - Pc_des` difference in pascals. Default `0.2e5`.
 - `current_density_grid::Vector{Float64}`: Shared current-density grid in A/cm². Default is
@@ -182,10 +186,18 @@ remaining parameters, so that their results can be compared.
 - `screening_threshold_V::Float64`: Maximum voltage error (V) for a candidate to be accepted. Default `0.3`.
 - `min_accepted_candidates::Int`: Minimum number of accepted candidates; fewer aborts the screening,
   because the later statistics over the candidates would not be meaningful. Default `50`.
+- `max_accepted_candidates::Union{Int,Nothing}`: Maximum number of accepted candidates that are
+  simulated. All candidates are still screened, but only the first accepted ones, in design order, are
+  simulated; screening acceptance does not depend on the position in the design, so they remain a
+  representative subset of the accepted candidates. `nothing` simulates every accepted candidate.
+  Default `nothing`.
 - `seed::Int`: Random seed for reproducibility. Default `42`.
 
 # Execution
 - `parallel::Bool`: Use multi-threading. Default `true`.
+- `mute_solver_messages::Bool`: Silence the error messages that the SUNDIALS C library prints directly on
+  `stderr` (`IDAHandleFailure`). Failed runs are still detected, counted and reported in the failure
+  diagnostics; only the console output is removed. Default `true`.
 - `max_run_time_s::Float64`: Maximum runtime per simulation (s). Default `60.0`.
 - `resume::Bool`: Resume from an existing checkpoint in `output_dir`. Default `false`.
 - `checkpoint_frequency::Int`: Save a checkpoint every `n` completed work units (`0` disables). Default `10`.
@@ -210,7 +222,8 @@ Base.@kwdef struct ExtendedLocalSensitivityConfig
     parameter_subset::Union{Vector{Symbol},Nothing}  = nothing # Parameter names to analyse; `nothing` selects all eligible parameters.
     parameter_bounds::Union{ParameterBounds,Nothing} = nothing # Optional analysis bounds; `nothing` uses fuel-cell defaults.
     integer_policy::Symbol                 = :fix              # Fix integer parameters at nominal (`:fix`) or round perturbations (`:round`).
-    # Factorial operating-case library
+    # Sobol operating-case library
+    n_operating_cases::Int                 = 2^6               # Sobol operating cases drawn in the operating-condition bounds (rounded up to a power of 2).
     operating_bounds_overrides::Dict{Symbol, Tuple{Float64, Float64, Symbol}} =
         Dict{Symbol, Tuple{Float64, Float64, Symbol}}()        # Per-condition bound overrides; omitted conditions keep default bounds.
     base_operating_conditions::Union{Nothing, OperatingConditions} = nothing # Base for cases: nominal if `nothing`; swept fields are replaced, others retained.
@@ -241,9 +254,11 @@ Base.@kwdef struct ExtendedLocalSensitivityConfig
     screening_norm::Symbol                 = :linf         # Voltage-error metric used during screening (`:linf` or `:rmse`).
     screening_threshold_V::Float64         = 0.3           # Maximum allowed screening error (V).
     min_accepted_candidates::Int           = 50            # Minimum accepted candidates; fewer aborts the screening.
+    max_accepted_candidates::Union{Int, Nothing} = nothing # Maximum accepted candidates simulated (first ones in design order); `nothing` keeps all.
     seed::Int                              = 42            # Seed for repeatable Sobol candidate generation.
     # Execution
     parallel::Bool                         = true          # Run independent work units concurrently when multiple Julia threads exist.
+    mute_solver_messages::Bool             = true          # Silence the SUNDIALS C-library messages printed on stderr.
     max_run_time_s::Float64                = 120.0         # Wall-clock limit for one simulation run (s).
     resume::Bool                           = false         # Resume analysis from a compatible checkpoint in `output_dir`.
     checkpoint_frequency::Int              = 10            # Save progress every this many work units; 0 disables periodic saves.
@@ -283,7 +298,8 @@ function validate_config(cfg::ExtendedLocalSensitivityConfig)::ExtendedLocalSens
     _check(!isempty(cfg.outputs) && all(o -> o in SUPPORTED_OUTPUTS, cfg.outputs),
            "outputs must be a non-empty subset of $(SUPPORTED_OUTPUTS)")
 
-    # Validate factorial operating-case settings
+    # Validate operating-case settings
+    _check(cfg.n_operating_cases >= 1, "n_operating_cases must be positive")
     _check(isfinite(cfg.pressure_gap) && cfg.pressure_gap > 0.0,
            "pressure_gap must be finite and positive")
     _check(length(cfg.current_density_grid) >= 2,
@@ -351,6 +367,11 @@ function validate_config(cfg::ExtendedLocalSensitivityConfig)::ExtendedLocalSens
     _check(cfg.screening_norm in (:linf, :rmse), "screening_norm must be :linf or :rmse")
     _check(cfg.screening_threshold_V > 0.0, "screening_threshold_V must be positive")
     _check(cfg.min_accepted_candidates >= 0, "min_accepted_candidates must be non-negative")
+    _check(cfg.max_accepted_candidates === nothing || cfg.max_accepted_candidates >= 1,
+           "max_accepted_candidates must be positive or nothing")
+    _check(cfg.max_accepted_candidates === nothing ||
+           cfg.max_accepted_candidates >= cfg.min_accepted_candidates,
+           "max_accepted_candidates must not be below min_accepted_candidates")
     _check(!isempty(cfg.screening_datasets), "screening_datasets must not be empty")
     for d in cfg.screening_datasets
         _check(d.voltage_zone in (:full, :before_voltage_drop),

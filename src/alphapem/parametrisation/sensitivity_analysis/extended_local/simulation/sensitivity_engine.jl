@@ -5,6 +5,20 @@
 # ============================================================
 
 """
+    RUN_STATUSES
+
+Outcome of one simulated run, in the order used by the last dimension of
+`ExtendedLocalSimulationResult.level_run_counts`:
+- `:complete`: voltage measured at every current of the grid;
+- `:partial`: the run stopped early (safety stop, timeout, solver failure along the sweep) and only the
+  first currents were measured;
+- `:invalid`: no usable point at all, typically a DAE that cannot even be initialised (solver failure
+  at `t = 0`);
+- `:failed`: an exception was thrown or the returned curve violated the simulator contract.
+"""
+const RUN_STATUSES = (:complete, :partial, :invalid, :failed)
+
+"""
     ExtendedLocalSimulationResult
 
 Results produced by local-sensitivity simulations, ready for downstream summarization and analysis.
@@ -24,6 +38,9 @@ Results produced by local-sensitivity simulations, ready for downstream summariz
 - `run_status_counts::Dict{Symbol,Int}`: Counts of complete, partial, invalid, and thrown simulation runs.
 - `run_errors::Dict{String,Int}`: Counts of caught simulation exceptions, grouped by error text.
 - `execution_time::Float64`: Total local-analysis time, excluding warm-up (s).
+- `level_run_counts::Array{Int,3}`: Outcome counts of every simulated run, indexed by
+  `(parameter, level, status)` with the statuses in the order of `RUN_STATUSES`. Level `1` and the last
+  level are the lower and upper bounds of the parameter. Used for the failure diagnostics.
 """
 struct ExtendedLocalSimulationResult
     config::ExtendedLocalSensitivityConfig
@@ -39,7 +56,17 @@ struct ExtendedLocalSimulationResult
     run_status_counts::Dict{Symbol, Int}
     run_errors::Dict{String, Int}
     execution_time::Float64
+    level_run_counts::Array{Int, 3}
 end
+
+# Result without per-level diagnostics (hand-built results): every count is zero.
+ExtendedLocalSimulationResult(config, params, screening_records, candidates, theta, operating_cases,
+                              sensitivities, validity_masks, statuses, unit_times,
+                              run_status_counts, run_errors, execution_time) =
+    ExtendedLocalSimulationResult(
+        config, params, screening_records, candidates, theta, operating_cases, sensitivities,
+        validity_masks, statuses, unit_times, run_status_counts, run_errors, execution_time,
+        zeros(Int, length(params), config.n_levels, length(RUN_STATUSES)))
 
 
 # ============================================================
@@ -263,7 +290,8 @@ simulate_fn : Function
 Returns
 -------
 Tuple
-    Sensitivity block, validity mask, block status, per-run status counts, and caught run errors.
+    Sensitivity block, validity mask, block status, per-run status counts, caught run errors, and the
+    run outcome counts per `(parameter, level, status)` (statuses ordered as `RUN_STATUSES`).
 """
 function _run_local_sensitivity_unit(
     theta::Vector{Float64},
@@ -280,6 +308,13 @@ function _run_local_sensitivity_unit(
     run_status_counts = Dict{Symbol, Int}(
         :complete => 0, :partial => 0, :invalid => 0, :failed => 0)
     run_errors = Dict{String, Int}()
+    # Outcome of every run by (parameter, level, status), to locate where failures concentrate.
+    level_counts = zeros(Int, n_params, cfg.n_levels, length(RUN_STATUSES))
+    function record_run!(parameter_index::Int, level_index::Int, status::Symbol)
+        run_status_counts[status] += 1
+        level_counts[parameter_index, level_index, findfirst(==(status), RUN_STATUSES)] += 1
+        return nothing
+    end
 
     # === Evaluate parameter sweeps at this candidate and operating case ===
     # Sweep one parameter at a time; all other coordinates stay at the candidate values.
@@ -301,13 +336,13 @@ function _run_local_sensitivity_unit(
                 err isa OutOfMemoryError && rethrow()
                 error_key = string(nameof(typeof(err)), ": ", sprint(showerror, err))
                 run_errors[error_key] = get(run_errors, error_key, 0) + 1
-                run_status_counts[:failed] += 1
+                record_run!(parameter_index, level_index, :failed)
                 continue
             end
 
             if curve === nothing
                 # An explicit no-result return is an invalid run, but not a thrown exception.
-                run_status_counts[:invalid] += 1
+                record_run!(parameter_index, level_index, :invalid)
                 continue
             end
 
@@ -317,13 +352,13 @@ function _run_local_sensitivity_unit(
             catch err
                 error_key = string(nameof(typeof(err)), ": ", sprint(showerror, err))
                 run_errors[error_key] = get(run_errors, error_key, 0) + 1
-                run_status_counts[:failed] += 1
+                record_run!(parameter_index, level_index, :failed)
                 continue
             end
             # Count a completed run separately from a useful partial prefix or an empty result.
             n_valid = count(valid)
-            run_status_counts[n_valid == 0 ? :invalid :
-                              (n_valid == n_currents ? :complete : :partial)] += 1
+            record_run!(parameter_index, level_index,
+                        n_valid == 0 ? :invalid : (n_valid == n_currents ? :complete : :partial))
             for current_index in 1:n_currents
                 valid[current_index] || continue
                 voltage_by_level[level_index, current_index] = curve.voltage[current_index]
@@ -354,7 +389,7 @@ function _run_local_sensitivity_unit(
     block_status = n_valid_sensitivities == 0 ? :invalid :
                    (n_valid_sensitivities == length(sensitivities) ? :complete : :partial)
     return sensitivities, BitMatrix(isfinite.(sensitivities)), block_status,
-           run_status_counts, run_errors
+           run_status_counts, run_errors, level_counts
 end
 
 
@@ -394,7 +429,8 @@ function _local_simulation_config_hash(
 )::String
     # Runtime/output controls do not change the mathematical result and are excluded by design.
     excluded_fields = Set((:output_dir, :parallel, :top_k, :resume, :checkpoint_frequency,
-                           :psi_th, :lambda_threshold, :save_result, :min_accepted_candidates))
+                           :psi_th, :lambda_threshold, :save_result, :min_accepted_candidates,
+                           :mute_solver_messages))
     parts = String[]
     # Serialize every remaining configuration field so changing a simulation setting invalidates
     # an old checkpoint instead of silently reusing results from a different run.
@@ -433,8 +469,8 @@ parameter_names, case_labels
     Ordered parameter and operating-case identifiers.
 theta, sensitivities, validity_masks, statuses, unit_times, done
     Unit-space candidate matrix and completed block state.
-run_status_counts, run_errors
-    Aggregated simulation diagnostics.
+run_status_counts, run_errors, level_run_counts
+    Aggregated simulation diagnostics, including the outcome counts per `(parameter, level, status)`.
 elapsed_time : Float64
     Total elapsed analysis time excluding warm-up.
 
@@ -460,6 +496,7 @@ function _save_local_sensitivity_checkpoint(
     done::BitMatrix,
     run_status_counts::Dict{Symbol, Int},
     run_errors::Dict{String, Int},
+    level_run_counts::Array{Int, 3},
     elapsed_time::Float64,
 )
     _save_jld2_atomic(
@@ -480,6 +517,7 @@ function _save_local_sensitivity_checkpoint(
         done = copy(done),
         run_status_counts = copy(run_status_counts),
         run_errors = copy(run_errors),
+        level_run_counts = copy(level_run_counts),
         elapsed_time,
     )
     return nothing
@@ -523,6 +561,35 @@ end
 
 
 """
+    _cap_accepted_candidates(accepted, max_accepted) -> Vector{ScreeningRecord}
+
+Keep the first `max_accepted` accepted candidates, in design order.
+
+Screening acceptance does not depend on the position of a candidate in the Sobol design, so the first
+accepted candidates are a representative subset of all the accepted ones.
+
+Parameters
+----------
+accepted : Vector{ScreeningRecord}
+    Accepted candidates, in design order.
+max_accepted : Int or nothing
+    Maximum number of candidates to keep; `nothing` keeps all of them.
+
+Returns
+-------
+Vector{ScreeningRecord}
+    The retained candidates.
+"""
+function _cap_accepted_candidates(
+    accepted::Vector{ScreeningRecord},
+    max_accepted::Union{Int, Nothing},
+)::Vector{ScreeningRecord}
+    (max_accepted === nothing || length(accepted) <= max_accepted) && return accepted
+    return accepted[1:max_accepted]
+end
+
+
+"""
     run_local_sensitivity_simulations(records, params, operating_cases, cfg;
                                       simulate_fn=nothing, on_convergence_update=nothing,
                                       on_candidate_update=nothing)
@@ -542,7 +609,8 @@ delivered as soon as all of that candidate's operating cases are complete, in co
 Parameters
 ----------
 records : AbstractVector{ScreeningRecord}
-    Screening outcomes; only records with status `:accepted` are simulated.
+    Screening outcomes; only records with status `:accepted` are simulated, limited to the first
+    `cfg.max_accepted_candidates` of them in design order when that cap is set.
 params : Vector{ParameterBound}
     Analysed parameters, in the same order as each candidate's physical parameter vector.
 operating_cases : Vector{OperatingCase}
@@ -596,6 +664,8 @@ function run_local_sensitivity_simulations(
         throw(ArgumentError("screening records must have unique candidate ids"))
     candidates = ScreeningRecord[record for record in records if record.status == :accepted]
     isempty(candidates) && throw(ArgumentError("No accepted screening candidates to analyse"))
+    # Only the first accepted candidates, in design order, are simulated when a cap is set.
+    candidates = _cap_accepted_candidates(candidates, cfg.max_accepted_candidates)
     length(Set(parameter.name for parameter in params)) == length(params) ||
         throw(ArgumentError("params must have unique parameter names"))
     length(Set(case.label for case in operating_cases)) == length(operating_cases) ||
@@ -646,6 +716,7 @@ function run_local_sensitivity_simulations(
     run_status_counts = Dict{Symbol, Int}(
         :complete => 0, :partial => 0, :invalid => 0, :failed => 0)
     run_errors = Dict{String, Int}()
+    level_run_counts = zeros(Int, length(params), cfg.n_levels, length(RUN_STATUSES))
 
     # === Restore compatible checkpoint state when requested ===
     # A hash mismatch is rejected by the loader; matching metadata is checked again before
@@ -667,6 +738,7 @@ function run_local_sensitivity_simulations(
             restored_elapsed = checkpoint["elapsed_time"]
             merge!(run_status_counts, checkpoint["run_status_counts"])
             merge!(run_errors, checkpoint["run_errors"])
+            level_run_counts .= checkpoint["level_run_counts"]
             for candidate_index in 1:n_candidates, case_index in 1:n_cases
                 done[candidate_index, case_index] || continue
                 # Only completed blocks are restored; unfinished entries remain `nothing`.
@@ -696,7 +768,7 @@ function run_local_sensitivity_simulations(
         checkpoint_path, config_hash, candidate_ids, screening_ids, screening_statuses,
         screening_records,
         parameter_names, case_labels, theta, sensitivities, validity_masks,
-        statuses, unit_times, done, run_status_counts, run_errors, restored_elapsed)
+        statuses, unit_times, done, run_status_counts, run_errors, level_run_counts, restored_elapsed)
 
     # === Set up thread-safe progress, checkpoint, and diagnostic state ===
     lock_obj = ReentrantLock()
@@ -712,6 +784,7 @@ function run_local_sensitivity_simulations(
     # Outer work units provide parallelism, so one BLAS thread avoids nested oversubscription.
     old_blas_threads = BLAS.get_num_threads()
     BLAS.set_num_threads(1)
+    restore_solver_messages = _mute_solver_messages!(cfg.mute_solver_messages)
     execution_start = 0.0
     try
         return with_logger(_SimulationWarningLogger(warning_counters, current_logger())) do
@@ -765,7 +838,7 @@ function run_local_sensitivity_simulations(
                     checkpoint_path, config_hash, candidate_ids, screening_ids,
                     screening_statuses, screening_records, parameter_names, case_labels, theta,
                     sensitivities, validity_masks, statuses, unit_times, done,
-                    run_status_counts, run_errors,
+                    run_status_counts, run_errors, level_run_counts,
                     restored_elapsed + time() - execution_start)
             end
 
@@ -773,7 +846,7 @@ function run_local_sensitivity_simulations(
                 # Keep the expensive simulations outside the lock; synchronize result commits,
                 # shared diagnostics, checkpoints, and progress updates afterward.
                 unit_start = time()
-                block, mask, block_status, local_status_counts, local_errors =
+                block, mask, block_status, local_status_counts, local_errors, local_level_counts =
                     _run_local_sensitivity_unit(
                         theta[:, candidate_index], operating_cases[case_index], params, cfg, simulator)
                 elapsed = time() - unit_start
@@ -796,6 +869,7 @@ function run_local_sensitivity_simulations(
                     for (message, count) in local_errors
                         run_errors[message] = get(run_errors, message, 0) + count
                     end
+                    level_run_counts .+= local_level_counts
 
                     completed_since_checkpoint += 1
                     if cfg.checkpoint_frequency > 0 &&
@@ -856,7 +930,7 @@ function run_local_sensitivity_simulations(
             result = ExtendedLocalSimulationResult(
                 cfg, params, screening_records, candidates, theta, operating_cases,
                 sensitivities, validity_masks, statuses, unit_times,
-                run_status_counts, run_errors, elapsed)
+                run_status_counts, run_errors, elapsed, level_run_counts)
             # The checkpoint is dropped only once the full archive is safely on disk.
             if !cfg.save_result || save_extended_local_sensitivity_result(result)
                 _remove_checkpoint(checkpoint_path)
@@ -866,6 +940,7 @@ function run_local_sensitivity_simulations(
     finally
         # Restore the caller's BLAS setting even if warm-up, a task, or checkpointing fails.
         BLAS.set_num_threads(old_blas_threads)
+        restore_solver_messages()
     end
 end
 

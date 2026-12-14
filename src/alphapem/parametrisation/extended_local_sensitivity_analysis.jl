@@ -80,6 +80,7 @@ include(joinpath(@__DIR__, "sensitivity_analysis", "extended_local", "simulation
 include(joinpath(@__DIR__, "sensitivity_analysis", "extended_local", "analysis", "convergence.jl"))
 include(joinpath(@__DIR__, "sensitivity_analysis", "extended_local", "plots", "sensitivity_plots.jl"))
 include(joinpath(@__DIR__, "sensitivity_analysis", "extended_local", "simulation", "sensitivity_engine.jl"))
+include(joinpath(@__DIR__, "sensitivity_analysis", "extended_local", "analysis", "failure_diagnostics.jl"))
 include(joinpath(@__DIR__, "sensitivity_analysis", "extended_local", "analysis", "collinearity.jl"))
 include(joinpath(@__DIR__, "sensitivity_analysis", "extended_local", "analysis", "multi_output.jl"))
 include(joinpath(@__DIR__, "sensitivity_analysis", "extended_local", "analysis", "parameter_selection.jl"))
@@ -171,7 +172,11 @@ export ExtendedLocalSensitivityConfig,
        combine_outputs,
        compare_measurement_sets,
        run_local_sensitivity_simulations,
-       alphapem_local_sensitivity_simulator
+       alphapem_local_sensitivity_simulator,
+       RUN_STATUSES,
+       run_failure_table,
+       pathological_bounds,
+       export_failure_diagnostics
 
 
 # ============================================================
@@ -238,12 +243,15 @@ function run_extended_local_sensitivity_analysis(
     else
         @info "Screening records restored from the checkpoint" count = length(records)
     end
-    accepted_count = count(r -> r.status == :accepted, records)
-    accepted_count > 0 || throw(ArgumentError("No candidate passed the screening"))
+    screened_count = count(r -> r.status == :accepted, records)
+    screened_count > 0 || throw(ArgumentError("No candidate passed the screening"))
+    # Only the first accepted candidates are simulated when a cap is set.
+    accepted_count = cfg.max_accepted_candidates === nothing ?
+        screened_count : min(screened_count, cfg.max_accepted_candidates)
 
     # 3. Operating-case library and budget warning
     operating_cases = generate_operating_case_library(cfg)
-    @info "Projected local-sensitivity run count; all operating cases are used." accepted_parameter_points = accepted_count parameter_count = length(params) finite_difference_levels = cfg.n_levels operating_case_count = length(operating_cases) projected_simulations = accepted_count * length(params) * cfg.n_levels * length(operating_cases)
+    @info "Projected local-sensitivity run count." accepted_by_screening = screened_count simulated_candidates = accepted_count parameter_count = length(params) finite_difference_levels = cfg.n_levels operating_case_count = length(operating_cases) projected_simulations = accepted_count * length(params) * cfg.n_levels * length(operating_cases)
 
     # 4. Figures, filled live while the simulations run
     plots = create_sensitivity_plots(params, accepted_count, cfg; interactive = interactive_figures)
@@ -277,8 +285,8 @@ load_extended_local_sensitivity_result, for instance after changing the threshol
 Its outputs, written in `output_dir`, are the figures (`convergence.pdf`, `voltage_sensitivity.pdf`,
 `collinearity.pdf`), `collinear_pairs.csv` (strongly collinear pairs) and `sensitivity_summary.csv`
 (one row per parameter: median sensitivity, collinearity removal, and the outcome of the threshold and
-orthogonal selections) and
-`extended_local_sensitivity_summary.yaml` (versions, seed, hash, design sizes, outcomes, selection).
+orthogonal selections), `failure_diagnostics.csv` (one row per parameter: diagnosis of its bounds and failure rates at every
+level) and `extended_local_sensitivity_summary.yaml` (versions, seed, hash, design sizes, outcomes, selection).
 
 Parameters
 ----------
@@ -298,7 +306,8 @@ Returns
 -------
 NamedTuple
     `collinearity`, `pairs`, `collinearity_filter`, `threshold_selection`, `orthogonal_selection`,
-    `summary`, `summary_yaml` (path of the YAML summary) and `plots`.
+    `summary`, `summary_yaml` (path of the YAML summary), `plots`, `failure_table` (outcome of the runs per
+    parameter and level) and `pathological_bounds` (diagnosis of the bounds that make runs fail).
 """
 function analyze_extended_local_sensitivity(
     result::ExtendedLocalSimulationResult;
@@ -334,18 +343,27 @@ function analyze_extended_local_sensitivity(
     orthogonal_selection = select_parameters_orthogonally(
         result, collinearity_filter.retained; lambda_threshold = cfg.lambda_threshold)
 
-    # 4. Tables
+    # 4. Failure diagnostics per parameter and level, and examination of the parameter bounds
+    failure_table = run_failure_table(result)
+    bound_diagnosis = pathological_bounds(failure_table)
+    export_failure_diagnostics(output_dir, bound_diagnosis)
+    flagged = bound_diagnosis[bound_diagnosis.diagnosis .!= :ok, :]
+    isempty(flagged) || @warn "Parameters whose bounds or levels make the simulations fail (see failure_diagnostics.csv)" parameters = Dict(string(r.parameter) => string(r.diagnosis) for r in eachrow(flagged))
+
+    # 5. Tables
     summary = sensitivity_summary_table(
         collinearity, params, collinearity_filter, threshold_selection, orthogonal_selection)
     export_sensitivity_tables(output_dir, pairs, summary)
     summary_yaml = write_extended_local_summary_yaml(
         output_dir, result, (collinearity_filter = collinearity_filter,
                              threshold_selection = threshold_selection,
-                             orthogonal_selection = orthogonal_selection))
+                             orthogonal_selection = orthogonal_selection,
+                             pathological_bounds = bound_diagnosis))
 
     return (collinearity = collinearity, pairs = pairs, collinearity_filter = collinearity_filter,
             threshold_selection = threshold_selection, orthogonal_selection = orthogonal_selection,
-            summary = summary, summary_yaml = summary_yaml, plots = plots)
+            summary = summary, summary_yaml = summary_yaml, plots = plots,
+            failure_table = failure_table, pathological_bounds = bound_diagnosis)
 end
 
 """
@@ -389,7 +407,8 @@ function reanalyze_extended_local_sensitivity(
     result = ExtendedLocalSimulationResult(
         cfg, stored.params, stored.screening_records, stored.candidates, stored.theta,
         stored.operating_cases, stored.sensitivities, stored.validity_masks, stored.statuses,
-        stored.unit_times, stored.run_status_counts, stored.run_errors, stored.execution_time)
+        stored.unit_times, stored.run_status_counts, stored.run_errors, stored.execution_time,
+        stored.level_run_counts)
 
     # 2. Analysis stage
     analysis = analyze_extended_local_sensitivity(result; interactive_figures)

@@ -7,8 +7,8 @@ the parameters that can be identified from the data. The method follows Goshtasb
 
 A **local sensitivity** measures how much the simulated voltage changes when one parameter is slightly
 modified (normalised finite differences). Because it depends on where the other parameters are, it is
-evaluated at many candidate parameter sets drawn with a Sobol sequence, and for a factorial library of
-729 operating conditions.
+evaluated at many candidate parameter sets drawn with a Sobol sequence, and for a library of operating
+conditions drawn with a second Sobol sequence (64 cases by default).
 
 **What it computes:**
 - Sensitivities of the voltage to every parameter, for every candidate and operating condition.
@@ -25,10 +25,47 @@ and the measurements, and do not by themselves establish the physical importance
 
 1. **Define the parameter space:** choose the parameters to analyse and fix integer-valued parameters.
 2. **Generate and screen candidates:** draw Sobol parameter sets and reject those that do not reproduce the experimental polarization curves.
-3. **Build the operating-condition set:** create the factorial library of operating cases.
+3. **Build the operating-condition set:** draw the Sobol library of operating cases in the operating-condition bounds.
 4. **Prepare live figures:** create the convergence, voltage-sensitivity and collinearity figures for updates during the run.
-5. **Compute local sensitivities:** evaluate every accepted candidate across all operating cases, saving checkpoints as work units finish.
-6. **Summarize and select parameters:** assess collinearity, apply the collinearity filter and both selection methods, and export the figures and summary tables.
+5. **Compute local sensitivities:** evaluate every simulated candidate (the accepted ones, limited to `max_accepted_candidates`) across all operating cases, saving checkpoints as work units finish.
+6. **Diagnose failures:** count the failed runs per parameter and sweep level, and flag the parameter bounds that make the simulations fail.
+7. **Summarize and select parameters:** assess collinearity, apply the collinearity filter and both selection methods, and export the figures and summary tables.
+
+### Cost of a run
+
+The number of simulations is `simulated candidates × parameters × n_levels × operating cases`, each one a
+full polarization curve. Three settings control it:
+
+- `n_operating_cases` (default `64`): number of operating cases. They are generated with a scrambled
+  Sobol sequence in the six-dimensional box of the operating-condition bounds (`T_des`, `Pa_des`, `Sa`,
+  `Sc`, `Phi_a_des`, `Phi_c_des`), `Pc_des` being derived from the exact pressure gap. The downstream
+  analysis only uses medians over the cases, which require a representative and balanced coverage of the
+  operating domain.
+- `max_accepted_candidates` (default `nothing`, i.e. all): every candidate is screened, but only the first
+  accepted ones in design order are simulated. Acceptance does not depend on the position in the design,
+  so they remain a representative subset.
+- `n_levels`: number of equidistant levels per parameter. The first and last levels are the parameter
+  bounds.
+
+### Failure diagnostics
+
+Some parameter combinations cannot be simulated: the DAE solver fails at `t = 0` (the cell cannot even be
+initialised) or stops during the sweep (safety stop at high current density, timeout). These runs are
+expected when parameters are swept over wide bounds, and they are recorded rather than hidden:
+
+- The SUNDIALS C library prints its own `IDAHandleFailure` messages on `stderr`, outside Julia's logging.
+  They are silenced by default (`mute_solver_messages = true`) by redirecting `SUNLOGGER_ERROR_FILENAME`
+  during the run; the failures themselves are still detected and counted.
+- `failure_diagnostics.csv` has one row per parameter, sorted by decreasing failure rate. It compares the
+  failure rate (no usable point) at the lower bound, at the upper bound and over the interior levels, and
+  gives the diagnosis: `lower_bound`, `upper_bound` or `both_bounds` when a bound fails at least 20 % of
+  the time and at least 10 points more than the interior levels (narrowing that bound removes the
+  failures), `all_levels` when the interior levels already fail at least 20 % of the time (the cause lies
+  in the candidates or the operating cases, not in the bounds of this parameter), and `ok` otherwise. The
+  failure rate (`failure_rate_L1`, ...) and the truncation rate (`truncation_rate_L1`, ...: runs stopped
+  before the last current, typically a safety stop at high current density) of every level are also given,
+  level 1 being the lower bound and the last level the upper bound. The raw counts per status remain
+  available in the result archive (`level_run_counts`) and through `run_failure_table(result)`.
 
 ### Parameter selection
 
@@ -70,7 +107,11 @@ The example script only sets the analysis parameters and displays the outcome:
 using AlphaPEM.Parametrisation.ExtendedLocalSensitivityAnalysis
 
 cfg = ExtendedLocalSensitivityConfig(
-    n_candidates          = 2^9,
+    n_candidates            = 2^9,
+    n_levels                = 5,     # levels per parameter; the first and last are the parameter bounds
+    n_operating_cases       = 2^6,   # Sobol operating cases (rounded up to a power of 2)
+    max_accepted_candidates = 50,    # simulate at most the first 50 accepted candidates
+    max_run_time_s          = 60.0,  # wall-clock limit of one simulation (s)
     sensitivity_threshold = 0.1,   # threshold selection: minimum median sensitivity
     collinearity_threshold = 0.707, # pairs highlighted in the collinearity figure
     psi_th                = 0.9,   # median collinearity above which a parameter is removed
@@ -113,6 +154,7 @@ differ from the original run. In the example script, set `LOAD_SAVED_RESULT = tr
 | `convergence.pdf`, `voltage_sensitivity.pdf`, `collinearity.pdf` | Figures, overwritten at every update. |
 | `collinear_pairs.csv` | Collinear pairs whose two parameters are above `sensitivity_threshold`. |
 | `sensitivity_summary.csv` | One row per parameter: median sensitivity, removal by the collinearity filter, selection by the threshold method, orthogonal rank, smallest eigenvalue of the subset up to this rank, and selection by the orthogonal method. |
+| `failure_diagnostics.csv` | One row per parameter: diagnosis of its bounds, physical bounds, failure rate at the lower bound, interior levels and upper bound, and failure and truncation rates of every level. |
 | `extended_local_sensitivity_summary.yaml` | Julia/AlphaPEM versions, seed, configuration hash, design sizes, simulation outcomes, thresholds, and the parameter selections (removed as collinear, threshold method, orthogonal method, and their comparison). |
 | `extended_local_sensitivity_result.jld2` | Archive of the complete result. |
 | `extended_local_sensitivity_checkpoint.jld2` | Resume state, present only while a run is unfinished. |

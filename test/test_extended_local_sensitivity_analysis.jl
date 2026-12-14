@@ -237,10 +237,11 @@ end
     cfg = ELSA.ExtendedLocalSensitivityConfig()
     cases = ELSA.generate_operating_case_library(cfg)
 
-    @test length(cases) == 3^length(ELSA.OPERATING_CONDITIONS_NAMES_FOR_PARAMETRISATION) == 729
-    @test first(cases).label == "factorial_001"
-    @test last(cases).label == "factorial_729"
-    @test length(Set(case.label for case in cases)) == 729
+    @test cfg.n_operating_cases == 64
+    @test length(cases) == 64
+    @test first(cases).label == "sobol_001"
+    @test last(cases).label == "sobol_064"
+    @test length(Set(case.label for case in cases)) == 64
     @test all(case -> case.operating_conditions.Pa_des -
                       case.operating_conditions.Pc_des ≈ 0.2e5, cases)
     nominal_base = AlphaPEM.Fuelcell.create_fuelcell(
@@ -249,12 +250,29 @@ end
     @test AlphaPEM.Config.OPERATING_CONDITIONS_BOUNDS == default_bounds
     @test cfg.current_density_grid == ELSA.DEFAULT_CURRENT_DENSITY_GRID
 
-    # Each parameterized operating condition spans its effective minimum, midpoint, and maximum.
+    # The design is reproducible and independent of the seed of the parameter candidates.
+    @test [c.operating_conditions for c in ELSA.generate_operating_case_library(cfg)] ==
+          [c.operating_conditions for c in cases]
+    other_seed = ELSA.generate_operating_case_library(ELSA.ExtendedLocalSensitivityConfig(seed = 7))
+    @test [c.operating_conditions for c in other_seed] != [c.operating_conditions for c in cases]
+
+    # Each parameterized condition stays in its bounds and is stratified: a scrambled Sobol design of
+    # 2^m points puts exactly one point in each of the 2^m equal slices of every coordinate.
     for name in ELSA.OPERATING_CONDITIONS_NAMES_FOR_PARAMETRISATION
         lo, hi, _ = AlphaPEM.Config.OPERATING_CONDITIONS_BOUNDS[name]
-        values = Set(getfield(case.operating_conditions, name) for case in cases)
-        @test values == Set([lo, (lo + hi) / 2.0, hi])
+        values = [getfield(case.operating_conditions, name) for case in cases]
+        @test all(v -> lo <= v <= hi, values)
+        slices = [min(floor(Int, (v - lo) / (hi - lo) * 64) + 1, 64) for v in values]
+        @test sort(slices) == collect(1:64)
     end
+
+    # The number of cases is chosen by the user and rounded up to a power of 2.
+    @test length(ELSA.generate_operating_case_library(
+        ELSA.ExtendedLocalSensitivityConfig(n_operating_cases = 16))) == 16
+    @test length(ELSA.generate_operating_case_library(
+        ELSA.ExtendedLocalSensitivityConfig(n_operating_cases = 20))) == 32
+    @test_throws ArgumentError ELSA.validate_config(
+        ELSA.ExtendedLocalSensitivityConfig(n_operating_cases = 0))
 
     # Explicit base values are retained for operating conditions not included in the parameterization.
     base = AlphaPEM.Config.OperatingConditions(i_min_stoich = 0.7, y_H2_in = 0.9)
@@ -268,8 +286,7 @@ end
     @test all(case -> case.operating_conditions.y_H2_in == 0.9, custom_cases)
     @test all(case -> case.operating_conditions.Pa_des -
                       case.operating_conditions.Pc_des ≈ 0.1e5, custom_cases)
-    @test Set(case.operating_conditions.T_des for case in custom_cases) ==
-          Set([300.0, 320.0, 340.0])
+    @test all(case -> 300.0 <= case.operating_conditions.T_des <= 340.0, custom_cases)
 
     # Invalid pressure-derived values are rejected rather than clamped.
     cfg_bad_pc_bounds = ELSA.ExtendedLocalSensitivityConfig(
@@ -731,6 +748,10 @@ end
     @test result.sensitivities[1, 1][2, 2] > 0.0
     @test sum(values(result.run_status_counts)) == 2 * 2 * 2 * 3
     @test isempty(result.run_errors)
+    # Every (parameter, level) pair was run once per candidate and operating case, and all completed.
+    @test size(result.level_run_counts) == (2, 3, length(ELSA.RUN_STATUSES))
+    @test all(result.level_run_counts[:, :, 1] .== 4)
+    @test sum(result.level_run_counts[:, :, 2:end]) == 0
     @test result.execution_time >= 0.0
     @test [snapshot.sample_count for snapshot in convergence_updates] == [1, 2]
     @test [snapshot.state_index for snapshot in convergence_updates] == [1, 2]
@@ -844,6 +865,88 @@ end
     @test failed_result.run_status_counts[:failed] == 6
     @test sum(values(failed_result.run_errors)) == 6
     @test all(isnan, failed_result.sensitivities[1, 1])
+    @test all(failed_result.level_run_counts[:, :, 4] .== 1)
+    @test sum(failed_result.level_run_counts[:, :, 1:3]) == 0
+
+    # The candidate cap simulates only the first accepted candidates, in design order.
+    capped_cfg = ELSA.ExtendedLocalSensitivityConfig(
+        current_density_grid = grid, n_levels = 3, parallel = false, checkpoint_frequency = 0,
+        save_result = false, min_accepted_candidates = 0, max_accepted_candidates = 1,
+        output_dir = mktempdir())
+    capped = ELSA.run_local_sensitivity_simulations(
+        records, params, cases, capped_cfg; simulate_fn = simulate_voltage)
+    @test [c.id for c in capped.candidates] == [1]
+    @test size(capped.sensitivities) == (1, 2)
+    @test [r.id for r in capped.screening_records] == [1, 2]
+    @test_throws ArgumentError ELSA.validate_config(
+        ELSA.ExtendedLocalSensitivityConfig(max_accepted_candidates = 0))
+    @test_throws ArgumentError ELSA.validate_config(   # below the default minimum of 50
+        ELSA.ExtendedLocalSensitivityConfig(max_accepted_candidates = 10))
+    @test ELSA.validate_config(ELSA.ExtendedLocalSensitivityConfig(
+        max_accepted_candidates = 50)).max_accepted_candidates == 50
+
+    # Failure diagnostics: a parameter whose lower bound cannot be simulated is flagged as such.
+    diag_cfg = ELSA.ExtendedLocalSensitivityConfig(
+        current_density_grid = grid, n_levels = 5, parallel = false, checkpoint_frequency = 0,
+        save_result = false, output_dir = mktempdir())
+    lower_bound_failing(theta, operating_case) =
+        theta[1] == 0.0 ? nothing : simulate_voltage(theta, operating_case)
+    diag_result = ELSA.run_local_sensitivity_simulations(
+        records, params, cases, diag_cfg; simulate_fn = lower_bound_failing)
+    failure_table = ELSA.run_failure_table(diag_result)
+    @test size(failure_table, 1) == 2 * 5
+    @test failure_table.physical_value[1:5] ≈ [0.0, 0.25, 0.5, 0.75, 1.0]
+    first_level = failure_table[(failure_table.parameter .== :p1) .& (failure_table.level .== 1), :]
+    @test first_level.n_runs == [4] && first_level.n_invalid == [4] && first_level.failure_rate == [1.0]
+    @test sum(failure_table.n_invalid) == 4 && all(failure_table.n_failed .== 0)
+    @test all(failure_table.truncation_rate .== 0.0)
+    bound_table = ELSA.pathological_bounds(failure_table)
+    @test bound_table.parameter == [:p1, :p2]        # worst offender first
+    @test bound_table.diagnosis == [:lower_bound, :ok]
+    @test bound_table.lower_failure_rate[1] == 1.0 && bound_table.interior_failure_rate[1] == 0.0
+    @test bound_table.lower_value[1] == 0.0 && bound_table.upper_value[1] == 1.0
+    @test bound_table.failure_rate_L1 == [1.0, 0.0] && bound_table.failure_rate_L3 == [0.0, 0.0]
+    @test names(bound_table)[1:2] == ["parameter", "diagnosis"]
+
+    # Failures spread over the interior levels are not attributed to the bounds.
+    spread_failing(theta, operating_case) =
+        theta[2] >= 0.5 ? nothing : simulate_voltage(theta, operating_case)
+    spread_result = ELSA.run_local_sensitivity_simulations(
+        records[2:2], params, cases, diag_cfg; simulate_fn = spread_failing)
+    spread_bounds = ELSA.pathological_bounds(ELSA.run_failure_table(spread_result))
+    @test spread_bounds.diagnosis[spread_bounds.parameter .== :p2] == [:all_levels]
+
+    # The diagnostics are exported, reported in the YAML summary and returned by the analysis.
+    diag_dir = mktempdir()
+    diag_analysis = @test_logs (:warn, r"make the simulations fail") match_mode = :any ELSA.analyze_extended_local_sensitivity(
+        diag_result; output_dir = diag_dir, figures = false)
+    # One file only: one row per parameter, with the rates of every level.
+    @test isfile(joinpath(diag_dir, "failure_diagnostics.csv"))
+    @test !isfile(joinpath(diag_dir, "pathological_bounds.csv"))
+    exported = ELSA.CSV.read(joinpath(diag_dir, "failure_diagnostics.csv"), ELSA.DataFrame)
+    @test exported.parameter == ["p1", "p2"] && exported.diagnosis == ["lower_bound", "ok"]
+    @test exported.failure_rate_L1 == [1.0, 0.0] && all(exported.failure_rate_L5 .== 0.0)
+    @test hasproperty(exported, :truncation_rate_L5) && !hasproperty(exported, :failure_rate_L6)
+    @test diag_analysis.pathological_bounds.diagnosis == [:lower_bound, :ok]
+    diag_yaml = AlphaPEM.Parametrisation.ExtendedLocalSensitivityAnalysis.YAML.load_file(
+        diag_analysis.summary_yaml)
+    @test diag_yaml["simulations"]["pathological_bounds"] == Dict("p1" => "lower_bound")
+    @test diag_yaml["screening"]["n_accepted"] == 2 && diag_yaml["screening"]["n_simulated"] == 2
+
+    # The SUNDIALS messages are muted during the run only, and the previous setting is restored.
+    withenv("SUNLOGGER_ERROR_FILENAME" => "keep.log") do
+        restore = ELSA._mute_solver_messages!(true)
+        @test ENV["SUNLOGGER_ERROR_FILENAME"] in ("/dev/null", "NUL")
+        restore()
+        @test ENV["SUNLOGGER_ERROR_FILENAME"] == "keep.log"
+        ELSA._mute_solver_messages!(false)()
+        @test ENV["SUNLOGGER_ERROR_FILENAME"] == "keep.log"
+    end
+    withenv("SUNLOGGER_ERROR_FILENAME" => nothing) do
+        restore = ELSA._mute_solver_messages!(true)
+        restore()
+        @test !haskey(ENV, "SUNLOGGER_ERROR_FILENAME")
+    end
 
     # Resume skips a committed block and gives the same result as an uninterrupted run.
     resume_dir = mktempdir()

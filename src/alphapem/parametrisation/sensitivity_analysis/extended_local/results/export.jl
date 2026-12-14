@@ -4,9 +4,6 @@
 # RESULT ARCHIVE (SAVE AND RELOAD)
 # ============================================================
 
-# Bump when the layout of the archive changes incompatibly.
-const EXTENDED_LOCAL_RESULT_FORMAT_VERSION = 1
-
 """
     extended_local_result_path(cfg) -> String
 
@@ -61,7 +58,7 @@ function save_extended_local_sensitivity_result(
     mkpath(dirname(path))
     tmp_path = path * ".tmp"
     try
-        JLD2.jldsave(tmp_path; format_version = EXTENDED_LOCAL_RESULT_FORMAT_VERSION, result)
+        JLD2.jldsave(tmp_path; result)
         mv(tmp_path, path; force = true)
         return true
     catch e
@@ -90,7 +87,7 @@ ExtendedLocalSimulationResult
 Raises
 ------
 ArgumentError
-    If the file does not exist, is not an archive of this analysis, or has an unsupported version.
+    If the file does not exist or is not an archive of this analysis.
 """
 function load_extended_local_sensitivity_result(path::AbstractString)::ExtendedLocalSimulationResult
     isfile(path) || throw(ArgumentError("No result archive at $path"))
@@ -100,8 +97,7 @@ function load_extended_local_sensitivity_result(path::AbstractString)::ExtendedL
         e isa InterruptException && rethrow()
         throw(ArgumentError("$path is not a readable JLD2 archive"))
     end
-    get(data, "format_version", nothing) == EXTENDED_LOCAL_RESULT_FORMAT_VERSION &&
-        get(data, "result", nothing) isa ExtendedLocalSimulationResult ||
+    get(data, "result", nothing) isa ExtendedLocalSimulationResult ||
         throw(ArgumentError("$path is not a supported extended local sensitivity archive"))
     return data["result"]
 end
@@ -247,7 +243,8 @@ function write_extended_local_summary_yaml(
     # 2. Design sizes and simulation outcomes
     screening = Dict{String, Any}(
         "n_candidates" => length(result.screening_records),
-        "n_accepted" => length(result.candidates),
+        "n_accepted" => count(r -> r.status == :accepted, result.screening_records),
+        "n_simulated" => length(result.candidates),
         "norm" => string(cfg.screening_norm),
         "datasets" => ["$(d.fuel_cell_type)_$(d.year)_$(d.voltage_zone)" for d in cfg.screening_datasets],
         "failure_causes" => Dict(string(c) => n for (c, n) in sort!(collect(
@@ -264,6 +261,10 @@ function write_extended_local_summary_yaml(
     simulations = Dict{String, Any}(
         "block_status_counts" => Dict(string(k) => v for (k, v) in result.run_status_counts),
         "run_errors" => Dict(string(k) => v for (k, v) in result.run_errors),
+        "pathological_bounds" => hasproperty(analysis, :pathological_bounds) ?
+            Dict(string(r.parameter) => string(r.diagnosis)
+                 for r in eachrow(analysis.pathological_bounds) if r.diagnosis != :ok) :
+            Dict{String, String}(),
     )
 
     # 3. Thresholds and parameter selection

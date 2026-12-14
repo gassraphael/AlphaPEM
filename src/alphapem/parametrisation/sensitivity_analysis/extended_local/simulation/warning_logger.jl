@@ -153,3 +153,39 @@ function _print_warning_summary(counters::Dict{Symbol, Threads.Atomic{Int}})
     ]
     return nothing
 end
+
+
+"""
+    _mute_solver_messages!(mute) -> Function
+
+Silence the error messages that the SUNDIALS C library prints on `stderr` when IDA gives up on a step.
+
+Those messages (`IDAHandleFailure`) bypass Julia's logging, so they cannot be filtered by a logger. The
+library reads the environment variable `SUNLOGGER_ERROR_FILENAME` each time a solver context is created,
+so redirecting it to the null device removes the console output while the solver still reports the
+failure through its return code; the failure is therefore still detected, counted and diagnosed.
+
+Parameters
+----------
+mute : Bool
+    Whether to silence the messages. If `false`, nothing is changed.
+
+Returns
+-------
+Function
+    Zero-argument function restoring the previous value of the environment variable.
+
+References
+----------
+SUNDIALS User Guide, chapter "SUNLogger", environment variable `SUNLOGGER_ERROR_FILENAME`.
+"""
+function _mute_solver_messages!(mute::Bool)::Function
+    mute || return () -> nothing
+    variable = "SUNLOGGER_ERROR_FILENAME"
+    previous = get(ENV, variable, nothing)
+    ENV[variable] = Sys.iswindows() ? "NUL" : "/dev/null"
+    return function ()
+        previous === nothing ? delete!(ENV, variable) : (ENV[variable] = previous)
+        return nothing
+    end
+end

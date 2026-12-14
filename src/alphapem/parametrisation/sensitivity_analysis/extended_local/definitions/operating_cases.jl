@@ -3,10 +3,10 @@
 """
     OperatingCase(label, operating_conditions)
 
-One operating condition in the factorial library used by the extended local sensitivity analysis.
+One operating condition of the Sobol library used by the extended local sensitivity analysis.
 
 # Fields
-- `label::String`: Stable identifier in factorial product order.
+- `label::String`: Stable identifier in Sobol sequence order (`sobol_001`, `sobol_002`, ...).
 - `operating_conditions::OperatingConditions`: Operating conditions for this case.
 """
 struct OperatingCase
@@ -96,48 +96,54 @@ function _validate_operating_case_conditions(
 )
     # Reject invalid numeric data before applying range and physical checks.
     all(isfinite(getfield(oc, field)) for field in fieldnames(OperatingConditions)) ||
-        throw(ArgumentError("Factorial case $label contains a non-finite operating condition"))
+        throw(ArgumentError("Operating case $label contains a non-finite operating condition"))
 
     # Check all effective bounds without silently clamping generated cases.
     for (name, (lo, hi, _)) in bounds
         value = getfield(oc, name)
         lo <= value <= hi ||
-            throw(ArgumentError("Factorial case $label has $name=$value outside effective bounds [$lo, $hi]"))
+            throw(ArgumentError("Operating case $label has $name=$value outside effective bounds [$lo, $hi]"))
     end
 
     # These physical invariants complement the configured ranges; bounds alone do not guarantee
     # that a generated operating point is meaningful for the fuel-cell model.
     oc.T_des > 273.15 ||
-        throw(ArgumentError("Factorial case $label must have T_des > 273.15 K"))
+        throw(ArgumentError("Operating case $label must have T_des > 273.15 K"))
     oc.Pa_des > 0.0 && oc.Pc_des > 0.0 ||
-        throw(ArgumentError("Factorial case $label must have positive anode and cathode pressures"))
+        throw(ArgumentError("Operating case $label must have positive anode and cathode pressures"))
     oc.Sa >= 1.0 && oc.Sc >= 1.0 ||
-        throw(ArgumentError("Factorial case $label must have stoichiometric ratios >= 1"))
+        throw(ArgumentError("Operating case $label must have stoichiometric ratios >= 1"))
     0.0 <= oc.Phi_a_des <= 1.0 && 0.0 <= oc.Phi_c_des <= 1.0 ||
-        throw(ArgumentError("Factorial case $label must have relative humidities in [0, 1]"))
+        throw(ArgumentError("Operating case $label must have relative humidities in [0, 1]"))
     0.0 <= oc.y_H2_in <= 1.0 ||
-        throw(ArgumentError("Factorial case $label must have y_H2_in in [0, 1]"))
+        throw(ArgumentError("Operating case $label must have y_H2_in in [0, 1]"))
     oc.i_min_stoich >= 0.0 ||
-        throw(ArgumentError("Factorial case $label must have i_min_stoich >= 0"))
+        throw(ArgumentError("Operating case $label must have i_min_stoich >= 0"))
 
     # Pc_des is dependent on Pa_des, so verify the exact relation rather than treating it as
     # an independent parameterized condition.
     expected_pc = pressure_constraint.fn(Dict(:Pa_des => oc.Pa_des))
     isapprox(oc.Pc_des, expected_pc; rtol = 0.0, atol = 1e-9) ||
-        throw(ArgumentError("Factorial case $label does not satisfy the exact pressure-gap constraint"))
+        throw(ArgumentError("Operating case $label does not satisfy the exact pressure-gap constraint"))
     return nothing
 end
 
 
 """
-    generate_operating_case_library(base::OperatingConditions; operating_bounds_overrides, pressure_gap)
-        -> Vector{OperatingCase}
+    generate_operating_case_library(base::OperatingConditions; operating_bounds_overrides,
+                                    pressure_gap, n_cases, seed) -> Vector{OperatingCase}
 
-Generate all the three-level factorial operating cases from a base condition.
+Generate operating cases with a scrambled Sobol sequence covering the operating-condition bounds.
 
-Each selected operating condition takes its effective lower bound, midpoint, and upper bound.
-The cathode pressure is then derived from the exact anode-to-cathode pressure gap. Cases outside
-the effective bounds are rejected rather than silently modified.
+The six independent conditions (`OPERATING_CONDITIONS_NAMES_FOR_PARAMETRISATION`) are the dimensions
+of a Sobol design in the unit hypercube, mapped linearly onto their effective bounds. The cathode
+pressure is then derived from the exact anode-to-cathode pressure gap. Cases outside the effective
+bounds are rejected rather than silently modified.
+
+The downstream analysis only uses medians over the cases, so what matters is a representative and
+balanced coverage of the operating domain, which a low-discrepancy design provides with far fewer
+points than a full three-level factorial design (`3^6 = 729` cases) and without restricting the
+conditions to their lower bound, midpoint and upper bound.
 
 Parameters
 ----------
@@ -147,17 +153,22 @@ operating_bounds_overrides : AbstractDict
     Partial overrides to `OPERATING_CONDITIONS_BOUNDS`. Unspecified bounds retain their defaults.
 pressure_gap : Real
     Exact difference `Pa_des - Pc_des`, in pascals. Default `0.2e5`.
+n_cases : Integer
+    Requested number of cases; rounded up to the next power of 2 to preserve the Sobol balance.
+    Default `64`.
+seed : Integer
+    Seed of the Owen scrambling, for a reproducible design. Default `43`.
 
 Returns
 -------
 Vector{OperatingCase}
-    The complete factorial library in deterministic product order.
+    The cases in Sobol sequence order, labelled `sobol_001`, `sobol_002`, ...
 
 Raises
 ------
 ArgumentError
-    If an override is invalid or any generated case violates its effective bounds or physical
-    operating-condition constraints.
+    If `n_cases` is not positive, an override is invalid, or any generated case violates its effective
+    bounds or physical operating-condition constraints.
 
 References
 ----------
@@ -169,47 +180,31 @@ function generate_operating_case_library(
     base::OperatingConditions;
     operating_bounds_overrides::AbstractDict = Dict{Symbol,Tuple{Float64,Float64,Symbol}}(),
     pressure_gap::Real = 0.2e5,
+    n_cases::Integer = 2^6,
+    seed::Integer = 43,
 )::Vector{OperatingCase}
-    # === Resolve the bounds and pressure relationship for this library ===
+    # === Preliminary checks and effective constraints ===
+    n_cases >= 1 || throw(ArgumentError("n_cases must be positive"))
     # Merge the caller's partial overrides with the default operating-condition bounds.
     bounds = _effective_operating_condition_bounds(operating_bounds_overrides)
     # Create the exact rule that derives cathode pressure from anode pressure.
     pressure_constraint = exact_pressure_gap_constraint(pressure_gap)
 
-    # === Calculate the three design values for each parameterized condition ===
-    # Prepare a mapping from each condition name to its three design values.
-    operating_condition_levels = Dict{Symbol,NTuple{3,Float64}}()
-    # Visit each condition that is varied in the factorial parameterization.
-    for name in OPERATING_CONDITIONS_NAMES_FOR_PARAMETRISATION
-        # Read this condition's effective lower and upper bounds; ignore the type field here.
-        lo, hi, _ = bounds[name]
-        # Store its lower bound, midpoint, and upper bound in that order.
-        operating_condition_levels[name] = (lo, (lo + hi) / 2.0, hi)
-    end
+    # === Sobol design in the unit hypercube: one column per case, one row per condition ===
+    names = OPERATING_CONDITIONS_NAMES_FOR_PARAMETRISATION
+    design = generate_unit_design(Int(n_cases), length(names); seed = Int(seed))
+    n_generated = size(design, 2)
+    label_width = max(3, ndigits(n_generated))
 
-    # === Enumerate every combination of the three design values ===
-    # Prepare the result vector that will hold cases in product order.
+    # === Map each design point onto the operating-condition bounds ===
     cases = OperatingCase[]
-    # Create one range of level positions (1, 2, 3) for every parameterized condition.
-    # Position 1 selects the minimum, 2 the midpoint, and 3 the maximum.
-    level_index_ranges = ntuple(
-        _ -> 1:3,
-        length(OPERATING_CONDITIONS_NAMES_FOR_PARAMETRISATION),
-    )
-    # `...` passes each range as a separate input to `Iterators.product`.
-    # For two ranges `1:3`, it would yield `(1, 1)`, `(2, 1)`, `(3, 1)`, `(1, 2)`, and so on:
-    # every possible choice of one position from each range.
-    # With six ranges, it lazily yields 3^6 = 729 tuples, one for each combination of levels.
-    level_indices = Iterators.product(level_index_ranges...)
-    # Process each tuple and assign it a stable, one-based case number.
-    for (case_index, indices) in enumerate(level_indices)
-        # Start a mapping for this case's selected operating-condition values.
+    for case_index in 1:n_generated
         operating_condition_values = Dict{Symbol,Float64}()
-        # Visit conditions in the same order used to build the Cartesian product.
-        for (condition_index, name) in enumerate(OPERATING_CONDITIONS_NAMES_FOR_PARAMETRISATION)
-            # Use this condition's position to select its minimum, midpoint, or maximum value.
+        for (condition_index, name) in enumerate(names)
+            lo, hi, _ = bounds[name]
+            # The clamp only absorbs floating-point rounding at the edges of the interval.
             operating_condition_values[name] =
-                operating_condition_levels[name][indices[condition_index]]
+                clamp(lo + design[condition_index, case_index] * (hi - lo), lo, hi)
         end
 
         # Derive Pc_des from the selected Pa_des; cathode pressure is not independently varied.
@@ -217,21 +212,15 @@ function generate_operating_case_library(
 
         # Reconstruct a complete OperatingConditions value by visiting every struct field.
         conditions = OperatingConditions(;
-            # Use generated values for selected or derived fields; otherwise retain the base value.
             (field => get(operating_condition_values, field, getfield(base, field))
-             # Include all fields so the reconstructed object is complete.
              for field in fieldnames(OperatingConditions))...
         )
-        # Format the sequential case number as a stable three-digit identifier.
-        label = "factorial_" * lpad(string(case_index), 3, '0')
+        label = "sobol_" * lpad(string(case_index), label_width, '0')
 
         # Reject the case if it violates effective bounds or physical constraints.
         _validate_operating_case_conditions(conditions, bounds, pressure_constraint, label)
-        # Add the validated case to the library.
         push!(cases, OperatingCase(label, conditions))
     end
-
-    # Return the complete library after all combinations have been generated and validated.
     return cases
 end
 
@@ -239,18 +228,19 @@ end
 """
     generate_operating_case_library(cfg::ExtendedLocalSensitivityConfig) -> Vector{OperatingCase}
 
-Build the complete factorial library using the selected fuel cell's nominal operating conditions
+Build the Sobol operating-case library using the selected fuel cell's nominal operating conditions
 unless an explicit base override is supplied in `cfg`.
 
 Parameters
 ----------
 cfg : ExtendedLocalSensitivityConfig
-    Configuration with the selected fuel cell, optional base and bound overrides, and exact pressure gap.
+    Configuration with the selected fuel cell, optional base and bound overrides, exact pressure gap,
+    number of cases (`n_operating_cases`) and seed (`seed + 1`).
 
 Returns
 -------
 Vector{OperatingCase}
-    The 729-case factorial library.
+    The Sobol operating cases, `n_operating_cases` rounded up to a power of 2.
 
 Raises
 ------
@@ -264,28 +254,24 @@ fuel cell models—part i: Sensitivity analysis and parameter identifiability," 
 Electrochemical Society, vol. 167, p. 044504, Mar. 2020. https://doi.org/10.1149/1945-7111/ab7091.
 """
 function generate_operating_case_library(cfg::ExtendedLocalSensitivityConfig)::Vector{OperatingCase}
-    # === Resolve base operating conditions from the configuration ===
     # Validate the configuration before using its fields to generate cases.
     validate_config(cfg)
-    # Read the optional base conditions supplied by the caller.
-    base = cfg.base_operating_conditions
     # Use the selected fuel cell's nominal conditions only when no base override was supplied.
+    base = cfg.base_operating_conditions
     if base === nothing
-        # Create the fuel cell selected by type, voltage zone, year, and gas-channel resolution.
         fuel_cell = create_fuelcell(
             cfg.fuel_cell_type, cfg.voltage_zone; year = cfg.year, nb_gc = cfg.nb_gc)
-        # Extract its nominal operating conditions as the base for every generated case.
         base = fuel_cell.operating_conditions
     end
 
-    # === Delegate generation to the method that accepts explicit base conditions ===
-    # Call the base-conditions overload so there is only one implementation of case generation.
+    # A seed distinct from the one of the parameter candidates keeps the two designs independent.
     return generate_operating_case_library(
-        # Pass the resolved base operating conditions.
         base;
-        # Forward the user's partial bound overrides.
         operating_bounds_overrides = cfg.operating_bounds_overrides,
-        # Forward the exact anode-to-cathode pressure difference.
         pressure_gap = cfg.pressure_gap,
+        n_cases = cfg.n_operating_cases,
+        seed = cfg.seed + 1,
     )
 end
+
+

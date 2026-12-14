@@ -281,6 +281,7 @@ function screen_candidates(phys_design::AbstractMatrix{<:Real},
     prog_lock = ReentrantLock()
     old_blas_threads = cfg.parallel && Threads.nthreads() > 1 ? BLAS.get_num_threads() : nothing
     old_blas_threads !== nothing && BLAS.set_num_threads(1)
+    restore_solver_messages = _mute_solver_messages!(cfg.mute_solver_messages)
 
     function screen_one(k::Int)
         # Initialize this candidate's measurements and optimistic status
@@ -337,6 +338,7 @@ function screen_candidates(phys_design::AbstractMatrix{<:Real},
             end
         finally
             finish!(prog)
+            restore_solver_messages()
             old_blas_threads !== nothing && BLAS.set_num_threads(old_blas_threads)
         end
     end
