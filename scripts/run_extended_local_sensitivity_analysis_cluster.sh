@@ -36,7 +36,7 @@
 # select: number of nodes to allocate
 # ncpus: number of CPUs per node (adapt according to your cluster)
 # mem: RAM memory allocated per node
-#PBS -l select=1:ncpus=32:mem=8gb
+#PBS -l select=1:ncpus=32:mem=88gb
 
 # Maximum execution time on cluster (format HH:MM:SS)
 #PBS -l walltime=90:00:00
@@ -313,6 +313,8 @@ trap 'term_handler' TERM
 start_periodic_sync
 
 # Launch Julia in the background so the shell can react to SIGTERM
+# Keep PDF autosaves, but prevent the interactive plot server from blocking job completion.
+export ALPHAPEM_PLOT_BLOCK=false
 echo "[INFO] Launching Julia..."
 run_julia --threads=$NCPUS --project examples/run_extended_local_sensitivity_analysis.jl &
 JULIA_PID=$!
@@ -358,5 +360,12 @@ rm -rf "$PBS_TMPDIR"
 echo "[INFO] Cleanup completed"
 
 echo "================================================================================"
-echo "              Job completed successfully"
+# Return Julia's status so PBS does not report a failed analysis as successful.
+if [ "$JULIA_EXIT" -eq 0 ]; then
+    echo "Job completed successfully"
+else
+    echo "Job failed with Julia exit code $JULIA_EXIT"
+fi
 echo "================================================================================"
+
+exit "$JULIA_EXIT"

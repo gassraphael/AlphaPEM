@@ -141,8 +141,14 @@ function alphapem_local_sensitivity_simulator(
         )
         # run_simulation returns the simulator with solver outputs available for extraction.
         simulator = run_simulation(simulation_config)
-        # Extract the measured voltage curve and its valid-current mask.
-        return extract_voltage_curve(simulator)
+        # Drop solver references after extraction so their memory can be reclaimed between units.
+        try
+            # Extract the measured voltage curve and its valid-current mask before releasing them.
+            return extract_voltage_curve(simulator)
+        finally
+            simulator.sol = nothing
+            simulator.outputs = nothing
+        end
     end
 end
 
@@ -875,6 +881,8 @@ function run_local_sensitivity_simulations(
                     if cfg.checkpoint_frequency > 0 &&
                        completed_since_checkpoint % cfg.checkpoint_frequency == 0
                         save_checkpoint_locked!()
+                        # Reclaim released solver memory periodically, without a full GC after every run.
+                        GC.gc(true)
                     end
                     progress !== nothing && next!(progress)
                 end

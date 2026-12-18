@@ -93,8 +93,8 @@ println("="^72)
 
 # Either simulate (or resume), or reload the archive and repeat only the analysis.
 outcome = LOAD_SAVED_RESULT ?
-    reanalyze_extended_local_sensitivity(cfg) :
-    run_extended_local_sensitivity_analysis(cfg)
+    reanalyze_extended_local_sensitivity(cfg; interactive_figures=false) :
+    run_extended_local_sensitivity_analysis(cfg; interactive_figures=false)
 
 # ─────────────────────────────────────────────────────────────────────────────
 # DISPLAY SUMMARY

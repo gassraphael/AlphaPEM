@@ -418,12 +418,18 @@ function alphapem_screening_simulator(params::Vector{ParameterBound}, cfg::Exten
             return (nothing, :solver_error)
         end
         elapsed = time() - t0
-        simu.outputs === nothing && return (nothing, :no_outputs)
-        # Extract simulated voltages and align them with the measured points
-        _, U_sim = _polarization_points_cali(simu.outputs, simu.current_density, exp_data.i_exp)
-        length(U_sim) == length(exp_data.U_exp) ||
-            return (nothing, _classify_incomplete_run(simu, cfg.max_run_time_s, elapsed))
-        return (Float64.(U_sim), Float64.(exp_data.U_exp))
+        # The finally block releases solver memory on every success or failure return path.
+        try
+            simu.outputs === nothing && return (nothing, :no_outputs)
+            # Extract simulated voltages and align them with the measured points
+            _, U_sim = _polarization_points_cali(simu.outputs, simu.current_density, exp_data.i_exp)
+            length(U_sim) == length(exp_data.U_exp) ||
+                return (nothing, _classify_incomplete_run(simu, cfg.max_run_time_s, elapsed))
+            return (Float64.(U_sim), Float64.(exp_data.U_exp))
+        finally
+            simu.sol = nothing
+            simu.outputs = nothing
+        end
     end
 end
 
