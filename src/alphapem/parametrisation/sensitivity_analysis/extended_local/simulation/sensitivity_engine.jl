@@ -37,7 +37,7 @@ Results produced by local-sensitivity simulations, ready for downstream summariz
 - `unit_times::Matrix{Float64}`: Wall-clock execution time per `(candidate, operating case)` (s).
 - `run_status_counts::Dict{Symbol,Int}`: Counts of complete, partial, invalid, and thrown simulation runs.
 - `run_errors::Dict{String,Int}`: Counts of caught simulation exceptions, grouped by error text.
-- `execution_time::Float64`: Total local-analysis time, excluding warm-up (s).
+- `execution_time::Float64`: Total local-analysis time across all resumed sessions, excluding warm-up (s).
 - `level_run_counts::Array{Int,3}`: Outcome counts of every simulated run, indexed by
   `(parameter, level, status)` with the statuses in the order of `RUN_STATUSES`. Level `1` and the last
   level are the lower and upper bounds of the parameter. Used for the failure diagnostics.
@@ -780,9 +780,13 @@ function run_local_sensitivity_simulations(
     lock_obj = ReentrantLock()
     warning_counters = _new_warning_counters()
     completed_since_checkpoint = 0
-    pending_count = count(!, done)
+    total_units = length(done)
+    completed_units = count(done)
+    pending_count = total_units - completed_units
+    # Continue from the restored percentage; only the remaining units still need progress updates.
     progress = pending_count == 0 ? nothing :
-        Progress(pending_count; desc = "Extended local sensitivity: ", barlen = 40, color = :cyan)
+        Progress(total_units; start = completed_units,
+                 desc = "Extended local sensitivity: ", barlen = 40, color = :cyan)
     unit_completed = !live_updates ? nothing :
         Channel{Nothing}(max(pending_count, 1))
 
@@ -929,7 +933,7 @@ function run_local_sensitivity_simulations(
 
             # === Report diagnostics and assemble the deterministic result ===
             elapsed = restored_elapsed + time() - execution_start
-            @info "Extended local sensitivity units complete" complete_blocks = count(==(:complete), statuses) partial_blocks = count(==(:partial), statuses) invalid_blocks = count(==(:invalid), statuses) elapsed_seconds = round(elapsed; digits = 2)
+            @info "Extended local sensitivity units complete" complete_blocks = count(==(:complete), statuses) partial_blocks = count(==(:partial), statuses) invalid_blocks = count(==(:invalid), statuses) total_elapsed_seconds = round(elapsed; digits = 2)
             isempty(run_errors) ||
                 @warn "Local simulation exceptions were isolated and recorded." error_counts = run_errors
             _print_warning_summary(warning_counters)

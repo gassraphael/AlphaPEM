@@ -107,7 +107,7 @@ println("  Results summary")
 println("─"^72)
 println("  Simulated candidates: $(length(result.candidates)) / $(length(outcome.records)) screened ($(count(r -> r.status == :accepted, outcome.records)) accepted)")
 println("  Operating cases     : $(length(result.operating_cases))")
-println("  Execution time      : $(round(result.execution_time / 3600; digits = 2)) h")
+println("  Total execution time: $(round(result.execution_time / 3600; digits = 2)) h (including resumed runs if done)")
 println("  Output directory    : $(cfg.output_dir)")
 isempty(outcome.fixed_parameters) ||
     println("  Fixed parameters    : $(join(string.(outcome.fixed_parameters), ", "))")

@@ -978,6 +978,8 @@ end
         resume_records, params, resume_cases, resume_cfg;
         simulate_fn = interrupting_simulator)
     @test isfile(checkpoint_path)
+    elapsed_before_resume = ELSA.JLD2.load(checkpoint_path, "elapsed_time")
+    @test elapsed_before_resume > 0.0
 
     resumed_cfg = ELSA.ExtendedLocalSensitivityConfig(
         current_density_grid = [0.0, 0.1],
@@ -1000,6 +1002,7 @@ end
         simulate_fn = interrupting_simulator)
     @test run_count[] == 13 # Six runs for the saved first block, one interrupted run, and six resumed runs.
     @test all(==(:complete), resumed.statuses)
+    @test resumed.execution_time > elapsed_before_resume
     @test !isfile(checkpoint_path)
 
     uninterrupted_cfg = ELSA.ExtendedLocalSensitivityConfig(
