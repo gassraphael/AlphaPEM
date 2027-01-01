@@ -112,6 +112,15 @@ route("/images/logo.png"; method="GET") do
     end
 end
 
+# Serve the AlphaPEM logo as the browser favicon.
+route("/favicon.ico"; method="GET") do
+    if isfile(LOGO_PATH)
+        HTTP.Response(200, ["Content-Type" => "image/png"], read(LOGO_PATH))
+    else
+        HTTP.Response(404, "Favicon not found")
+    end
+end
+
 # ------ API ENDPOINTS FOR SIMULATION ------
 
 # API endpoint: Get available fuel cell presets.
